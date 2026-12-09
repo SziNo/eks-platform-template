@@ -1,0 +1,42 @@
+# ---------- Terraform ----------
+# Provider plugins and modules downloaded by `terraform init` (re-created any time)
+.terraform/
+# State files: they can contain secrets in plain text. State lives in S3, never in Git.
+*.tfstate
+*.tfstate.*
+# Variable values (account IDs, ARNs, CIDRs). Commit a *.tfvars.example instead.
+*.tfvars
+*.tfvars.json
+# Saved plans: they can also contain secrets
+tfplan
+*.tfplan
+# Crash logs and local-only overrides
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+# NOTE: .terraform.lock.hcl is NOT ignored on purpose (it pins provider versions)
+
+# ---------- Secrets, keys, cluster access ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kubeconfig
+*.kubeconfig
+
+# ---------- Node.js ----------
+node_modules/
+dist/
+build/
+coverage/
+npm-debug.log*
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
