@@ -30,9 +30,55 @@ docs/              Learning notes: the "why" behind the design
 
 > Detailed steps will be added as the phases are completed.
 
-1. Click **Use this template** (or `gh repo create <name> --public --template SziNo/eks-platform-template`).
+1. Create a new repo from the template:
+
+   ```bash
+   gh repo create <owner>/<new-repo> --public --template SziNo/eks-platform-template --clone
+   ```
+
 2. Set your own values in `*.tfvars` files (project name, region, GitHub repo name). See the `*.tfvars.example` files.
-3. Repository settings are **not** copied: set up the branch ruleset, Actions variables and environments again.
+
+3. Apply the repository settings. **Settings are not copied from a template**, so run these for every new repo:
+
+   ```bash
+   REPO=<owner>/<new-repo>
+
+   # Secret scanning + push protection (blocks pushes that contain secrets)
+   gh api -X PATCH "repos/$REPO" \
+     -f 'security_and_analysis[secret_scanning][status]=enabled' \
+     -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'
+
+   # Dependabot alerts and security updates
+   gh api -X PUT "repos/$REPO/vulnerability-alerts"
+   gh api -X PUT "repos/$REPO/automated-security-fixes"
+
+   # GITHUB_TOKEN is read-only by default
+   gh api -X PUT "repos/$REPO/actions/permissions/workflow" \
+     -f default_workflow_permissions=read \
+     -F can_approve_pull_request_reviews=false
+
+   # Ruleset on the default branch: no deletion, no force push (run only once per repo)
+   gh api -X POST "repos/$REPO/rulesets" --input - <<'EOF'
+   {
+     "name": "protect-main",
+     "target": "branch",
+     "enforcement": "active",
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [ { "type": "deletion" }, { "type": "non_fast_forward" } ]
+   }
+   EOF
+   ```
+
+   In the browser: **Settings → Actions → General → Approval for running fork pull request workflows
+   from contributors → Require approval for all external contributors.**
+
+4. Check the settings:
+
+   ```bash
+   gh api "repos/$REPO" --jq '.security_and_analysis'
+   gh api "repos/$REPO/actions/permissions/workflow"
+   gh api "repos/$REPO/rulesets" --jq '.[] | {name, enforcement}'
+   ```
 
 ## Roadmap
 

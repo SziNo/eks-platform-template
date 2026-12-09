@@ -71,3 +71,33 @@ Useful check: `git check-ignore -v -n <path>` shows which rule (file + line) ign
 
 **If a secret is ever committed:** deleting it in the next commit is not enough, because it stays in the history.
 **Rotate the secret** (create a new one, revoke the old one).
+
+### How this template repo was created
+
+```bash
+git init -b main                         # branch name "main" from the start (OIDC trusts refs/heads/main, md 10.2)
+git add . && git status                  # always review the staged files before committing in a public repo
+git commit -m "chore: repository skeleton for the EKS platform template"
+gh repo create eks-platform-template --public --description "..." --source=. --remote=origin --push
+gh repo edit --template                  # adds the "Use this template" button
+gh repo view --json visibility,isTemplate,url
+```
+
+A template copies **files only**: no Git history, no settings, no rulesets, no Actions variables or secrets.
+That is why the settings commands are in the README and must be run for every new repo.
+
+### GitHub security settings: what each one protects against
+
+| Setting                             | Protects against                                                           | Note                                              |
+| ----------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------- |
+| Secret scanning                     | A key already in the repo (scans the full history)                         | Detects after the fact                            |
+| Push protection                     | A key being pushed at all                                                  | Prevents. More important than scanning            |
+| Dependabot                          | Known vulnerabilities in dependencies (later: GitHub Actions versions too) |                                                   |
+| `GITHUB_TOKEN` read-only by default | A workflow that forgets its `permissions:` block getting write access      | Least privilege on the GitHub side                |
+| Fork PR approval                    | A stranger's PR running a modified workflow in my repo                     | Public repos can be forked by anyone              |
+| Ruleset: no deletion, no force push | Rewriting the history of `main`                                            | Matters from phase 4: the OIDC role trusts `main` |
+
+**Not yet enabled on purpose:** "require a pull request". It comes in phase 6, when `terraform plan` runs on PRs,
+so the rule actually checks something.
+
+**`gh api` flags:** `-f` sends a string, `-F` sends a typed value (`false` becomes a boolean, not `"false"`).
