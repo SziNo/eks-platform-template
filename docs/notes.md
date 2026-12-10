@@ -101,3 +101,58 @@ That is why the settings commands are in the README and must be run for every ne
 so the rule actually checks something.
 
 **`gh api` flags:** `-f` sends a string, `-F` sends a typed value (`false` becomes a boolean, not `"false"`).
+
+### The bootstrap root (`infra/bootstrap/`)
+
+**Flat on purpose, no module.** A module is worth it when it wraps a _unit_ with its own inputs and outputs
+(e.g. "a VPC with subnets and NAT") or is reused. The bootstrap is ~6 resources, runs once, and must stay
+fully independent: a change in a shared module must never break the foundation of every state.
+Over-modularizing is a mistake too. (Provider configuration always lives in the root, never in a module.)
+
+**Bucket name:** `<project>-tfstate-<account_id>-<region>`. S3 bucket names are global across _all_ AWS accounts,
+so the account ID makes it unique. The `project_name` validation (3–20 chars) keeps the name under the 63-char limit.
+`data "aws_caller_identity"` is safe here: the account ID is the same whoever runs Terraform
+(unlike an admin list built from it, md 7.6).
+
+**How the state bucket is protected:**
+
+| Setting                                     | Protects against                                            |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| Versioning                                  | A broken or overwritten state: old versions can be restored |
+| Encryption (SSE-S3, `AES256`)               | Reading the state from the disk. Free (KMS would cost)      |
+| Public access block (all four `true`)       | The bucket ever becoming public, even by mistake            |
+| Lifecycle: old versions expire in 90 days   | The bucket growing forever                                  |
+| Bucket policy: Deny without HTTPS           | Reading the state over an unencrypted connection            |
+| `prevent_destroy` + `force_destroy = false` | Deleting the bucket with a `terraform destroy`              |
+
+**The bucket policy, connected to the theory:**
+
+- It is a **resource-based policy** (md 4.3): it lives on the bucket and says who can do what _with this bucket_.
+  That is why it has a `principals` block (an identity-based policy has none).
+- **Two resource ARNs** (md 4.2): `arn:...:bucket` is the bucket itself (e.g. `ListBucket`),
+  `arn:...:bucket/*` is the objects in it (e.g. `GetObject` on the state file).
+  Without `/*`, reading the state file over HTTP would **not** be denied.
+- **Explicit Deny always wins** (md 4.4): not even an admin can read the state over HTTP.
+- It does not conflict with `block_public_policy`: that only blocks policies that _allow_ public access.
+  A Deny-only policy with `"*"` as principal makes nothing public.
+
+**Since AWS provider v4,** bucket settings (versioning, encryption, lifecycle, policy) are **separate resources**,
+linked with `bucket = aws_s3_bucket.tfstate.id`. Old examples still have them as blocks inside `aws_s3_bucket`.
+
+**Things I learned from the first `plan`:**
+
+- A data source is read when all its inputs are known. The policy document uses the bucket ARN
+  (`known after apply`), so it is read **during apply**, not during plan.
+- `tags_all` = the resource's own `tags` + the provider's `default_tags`.
+- `terraform plan` alone only shows a plan; `apply` would plan again. The safe way (also in CI):
+  `terraform plan -out=tfplan` then `terraform apply tfplan`. `tfplan` is git-ignored (it can contain secrets).
+
+**`terraform.tfvars`** is loaded automatically; `terraform.tfvars.example` is not (it does not end in `.tfvars`).
+That is also why the `*.tfvars` rule in `.gitignore` ignores the first and keeps the second.
+
+**The bootstrap's local state is its only state.** It is git-ignored, so if it is lost, the bucket has to be
+brought back with `terraform import`. To delete the bucket later: remove `prevent_destroy` first (on purpose).
+
+**No apply yet.** Every step is checked with `validate` and `plan`. Before the first apply, a `teardown.sh`
+will be written with the correct delete order. Until the bucket exists, the other roots use a git-ignored
+`backend_override.tf` (local backend) for their plans.
