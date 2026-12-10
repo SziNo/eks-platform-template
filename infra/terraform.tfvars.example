@@ -3,3 +3,8 @@
 # project_name must be the same as in infra/bootstrap/terraform.tfvars
 project_name = "my-project"
 region       = "eu-west-1"
+
+# Network (defaults shown; uncomment to change)
+# vpc_cidr           = "10.0.0.0/16"
+# az_count           = 3     # 2 or 3
+# single_nat_gateway = false # true = one shared NAT (cheaper, for dev)

@@ -11,10 +11,25 @@ variable "project_name" {
 variable "region" {
   description = "AWS region for the whole project."
   type        = string
-  default     = "eu-west-1"
 
   validation {
     condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
     error_message = "region must look like an AWS region, e.g. eu-west-1."
   }
+}
+
+# ---------- Network ----------
+variable "vpc_cidr" {
+  description = "CIDR block of the VPC."
+  type        = string
+}
+
+variable "az_count" {
+  description = "Number of Availability Zones (2 or 3). Production default: 3."
+  type        = number
+}
+
+variable "single_nat_gateway" {
+  description = "true = one shared NAT gateway (cheaper, for dev); false = one per AZ (production default)."
+  type        = bool
 }

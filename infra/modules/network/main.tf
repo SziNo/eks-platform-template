@@ -1,0 +1,1 @@
+# Network resources come in the next step: VPC, subnets, Internet Gateway, NAT gateways, route tables.

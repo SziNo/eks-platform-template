@@ -13,7 +13,6 @@ variable "project_name" {
 variable "region" {
   description = "AWS region for the state bucket (and for the whole project)."
   type        = string
-  default     = "eu-west-1"
 
   validation {
     condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
