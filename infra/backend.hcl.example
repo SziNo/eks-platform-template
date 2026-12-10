@@ -1,0 +1,5 @@
+# Copy to backend.hcl (git-ignored) and use the outputs of infra/bootstrap:
+#   cp backend.hcl.example backend.hcl
+#   terraform init -backend-config=backend.hcl
+bucket = "<project>-tfstate-<account_id>-<region>"
+region = "eu-west-1"

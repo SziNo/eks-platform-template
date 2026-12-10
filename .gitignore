@@ -7,10 +7,12 @@
 # Variable values (account IDs, ARNs, CIDRs). Commit a *.tfvars.example instead.
 *.tfvars
 *.tfvars.json
+# Backend settings (bucket name with account ID). Commit a backend.hcl.example instead.
+backend.hcl
 # Saved plans: they can also contain secrets
 tfplan
 *.tfplan
-# Crash logs and local-only overrides
+# Crash logs and local-only overrides (e.g. backend_override.tf for local plans)
 crash.log
 crash.*.log
 override.tf

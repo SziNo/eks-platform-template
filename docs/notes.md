@@ -156,3 +156,72 @@ brought back with `terraform import`. To delete the bucket later: remove `preven
 **No apply yet.** Every step is checked with `validate` and `plan`. Before the first apply, a `teardown.sh`
 will be written with the correct delete order. Until the bucket exists, the other roots use a git-ignored
 `backend_override.tf` (local backend) for their plans.
+
+---
+
+## Phase 1: Network
+
+### The `infra/` root backend: where the state lives
+
+The S3 backend needs three things, and they come from two places:
+
+| Setting  | Meaning                                        | Where it comes from                       |
+| -------- | ---------------------------------------------- | ----------------------------------------- |
+| `bucket` | **Which** S3 bucket                            | `backend.hcl` (project-specific)          |
+| `key`    | **Which file** inside the bucket (like a path) | `versions.tf` (the same in every project) |
+| `region` | The bucket's region                            | `backend.hcl` (project-specific)          |
+
+One bucket holds the state of every root, each under its own `key`:
+
+```text
+<project>-tfstate-<account_id>-<region>/
+├── infra/terraform.tfstate           key = "infra/terraform.tfstate"
+├── infra/terraform.tfstate.tflock    the lock, only while a plan/apply is running
+└── platform/terraform.tfstate        key = "platform/terraform.tfstate" (phase 5)
+```
+
+**Why the bucket is not written in the backend block (partial configuration):**
+
+1. **No variables are allowed in a `backend` block.** Terraform reads the backend _before everything else_,
+   even before variables: it has to know where the state is before it can do anything.
+2. **This is a template:** a hard-coded bucket name would have to be edited in every new project,
+   and my account ID would sit in a public repo.
+
+So the block only has what is the same everywhere (`key`, `use_lockfile`, `encrypt`), and `init` gets the rest:
+
+```bash
+terraform init -backend-config=backend.hcl                                # locally: from a file
+terraform init -backend-config="bucket=..." -backend-config="region=..."  # in CI: from flags (GitHub variables)
+```
+
+Analogy: the `backend "s3"` block is a pre-printed envelope ("registered, encrypted"); `backend.hcl` is the address
+each project writes on it.
+
+**`use_lockfile = true`:** while a `plan` or `apply` runs, Terraform puts a `.tflock` object next to the state.
+A second run (e.g. CI at the same time) waits or fails, so the state cannot be corrupted.
+Since Terraform 1.10 this works natively in S3; before, a DynamoDB table was needed for locking.
+
+**Two `.hcl` files that have nothing in common** (`.hcl` is just the file format):
+
+|                       | `.terraform.lock.hcl`              | `backend.hcl`                                   |
+| --------------------- | ---------------------------------- | ----------------------------------------------- |
+| Written by            | Terraform, automatically at `init` | Me, by hand                                     |
+| Contains              | Exact provider versions and hashes | State bucket name and region                    |
+| Loaded automatically? | Yes                                | **No**, only with `-backend-config=backend.hcl` |
+| In Git?               | Yes                                | No (`backend.hcl.example` is)                   |
+
+### `backend_override.tf`: local plans before the bucket exists
+
+There is no apply yet, so the state bucket does not exist and `init` with the S3 backend would fail.
+`backend_override.tf` replaces the backend with `backend "local" {}` on my machine only:
+
+- Files ending in `_override.tf` are loaded **after** all other files, and their blocks **replace**
+  the blocks with the same name (here: the `backend` block).
+- It is git-ignored by the `*_override.tf` rule, so the repo always has the real S3 backend.
+- **After the bootstrap apply:** delete it, then `terraform init -reconfigure -backend-config=backend.hcl`.
+
+### One `.gitignore`, in the repo root
+
+Git reads a `.gitignore` in **every** folder, but its rules only apply to that folder and below.
+An `infra/.gitignore` would not protect `platform/backend.hcl`. So there is exactly one `.gitignore`, in the root.
+How I noticed: `git check-ignore -v` printed `infra/.gitignore:11` instead of `.gitignore:11`.
