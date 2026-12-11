@@ -67,8 +67,6 @@ This repo is **public**: the code, the full Git history and the GitHub Actions l
 - `.env`, `*.pem`, `*.key`, kubeconfig: secrets and credentials. `!.env.example` is an exception (`!` = do not ignore).
 - **`.terraform.lock.hcl` IS committed:** it pins the exact provider versions and hashes, so my machine and CI use the same provider.
 
-Useful check: `git check-ignore -v -n <path>` shows which rule (file + line) ignores a path. `::` = not ignored.
-
 **If a secret is ever committed:** deleting it in the next commit is not enough, because it stays in the history.
 **Rotate the secret** (create a new one, revoke the old one).
 
@@ -99,6 +97,9 @@ That is why the settings commands are in the README and must be run for every ne
 
 **Not yet enabled on purpose:** "require a pull request". It comes in phase 6, when `terraform plan` runs on PRs,
 so the rule actually checks something.
+
+The ruleset has an empty `bypass_actors` list, so `"current_user_can_bypass": "never"`: the rule applies to me too,
+even as the repo admin. Running the ruleset `POST` again would create a second ruleset: run it once per repo.
 
 **`gh api` flags:** `-f` sends a string, `-F` sends a typed value (`false` becomes a boolean, not `"false"`).
 
@@ -156,6 +157,29 @@ brought back with `terraform import`. To delete the bucket later: remove `preven
 **No apply yet.** Every step is checked with `validate` and `plan`. Before the first apply, a `teardown.sh`
 will be written with the correct delete order. Until the bucket exists, the other roots use a git-ignored
 `backend_override.tf` (local backend) for their plans.
+
+### Useful commands (phase 0)
+
+```bash
+# Git: which rule ignores a path? (file:line, "::" = not ignored; the path does not have to exist)
+git check-ignore -v -n terraform.tfstate infra/terraform.tfvars .env.example
+
+# GitHub: repo and settings
+gh repo view --json visibility,isTemplate,url
+gh api "repos/$REPO" --jq '.security_and_analysis'
+gh api "repos/$REPO/actions/permissions/workflow"
+gh api "repos/$REPO/rulesets" --jq '.[] | {name, enforcement}'
+
+# AWS: who am I, and where do my credentials come from? (md 6.2, md 15.4)
+aws sts get-caller-identity     # AIDA... = IAM user, AROA... / assumed-role/ = role
+aws configure list              # profile, key source, default region
+
+# Terraform: save the exact plan, apply exactly that
+terraform plan -out=tfplan && terraform apply tfplan
+terraform output -raw state_bucket_name   # -raw: no quotes, usable inside another command
+```
+
+WSL: `gh ... --web` needs `wslu` (`sudo apt update && sudo apt install wslu`) to open the Windows browser.
 
 ---
 
@@ -223,7 +247,6 @@ private-1c ─► NAT-1c ─┘                          private-1c ─┘
 | private | `cidrsubnet(vpc_cidr, 4, i + 1)` | `10.0.16.0/20`, `10.0.32.0/20`, `10.0.48.0/20` |
 
 The `+ 1` keeps them apart: all public subnets fit into `10.0.0.0/20`, the private ones start at the next /20.
-Try it without AWS: `terraform console` in the root, then e.g. `cidrsubnet("10.0.0.0/16", 4, 1)`.
 
 ### The `infra/` root backend: where the state lives
 
@@ -346,14 +369,22 @@ private_subnets = { for i, az in local.azs : az => cidrsubnet(var.vpc_cidr, 4, i
 - **`data "aws_availability_zones"`:** no hard-coded AZ names, so the template works in any region.
   `slice(names, 0, var.az_count)` takes the first N.
 
-### Useful command: a short plan
+### Useful commands (phase 1)
 
 ```bash
+# A short plan: only the resource addresses and the summary.
+# -no-color is needed: colored output starts lines with invisible ANSI codes, so "^" does not match. CI uses it too.
 terraform plan -no-color | grep -E '^\s+# |Plan:'
-```
 
-Only the resource addresses and the summary. `-no-color` is needed: colored output starts each line with invisible
-ANSI escape codes, so a pattern anchored at the line start (`^`) does not match. CI always uses `-no-color` too.
+# Try functions without AWS (in the root folder; exit with `exit` or Ctrl+D)
+terraform console
+#   cidrsubnet("10.0.0.0/16", 4, 1)
+#   [for i in range(3) : cidrsubnet("10.0.0.0/16", 4, i + 1)]
+#   { for x in toset(["a", "b"]) : x => x }        # in a set, key == value
+
+# Format every module too
+terraform fmt -recursive
+```
 
 ---
 
@@ -403,11 +434,6 @@ ANSI escape codes, so a pattern anchored at the line start (`^`) does not match.
 | Kubernetes **1.37**                                                                                | The newest `STANDARD_SUPPORT` version (`aws eks describe-cluster-versions`)                                            | –         |
 | System node group: Bottlerocket, `t3.medium`, 2–2–3, on-demand                                     | Small fixed group for platform components. Karpenter cannot run on nodes it launches itself                            | 13.4      |
 
-**Watch out at apply time (handled in phase 3):** the node role has no CNI policy and
-`bootstrap_self_managed_addons = false`, so there is no CNI until the `vpc-cni` addon (with its own Pod Identity role)
-exists. The addon must be created **before** the node group (`depends_on`), otherwise the nodes stay `NotReady`.
-A plan cannot show this.
-
 ### Bottlerocket vs Amazon Linux 2023
 
 |                        | Amazon Linux 2023       | Bottlerocket                                                    |
@@ -445,7 +471,6 @@ access policy association      = what may I do inside?          too weak → 403
   Karpenter nodes will need one created by me (phase 5), otherwise they never become `Ready`.
 - The admin ARN validation blocks the SSO trap: an access entry needs the role ARN **without** the
   `aws-reserved/sso.amazonaws.com/` path (md 7.6).
-- After apply: `terraform output -raw kubeconfig_command`, run it, then `kubectl auth whoami`.
 
 ### Terraform patterns in phase 2
 
@@ -488,3 +513,195 @@ access policy association      = what may I do inside?          too weak → 403
 
 `git add infra/` adds the whole Terraform root, its modules included. `git status` after `git add` shows the full
 path of every file, so it is always clear where a change is.
+
+### Useful commands (phase 2)
+
+```bash
+# Which Kubernetes versions are in standard support (extended support costs extra)?
+aws eks describe-cluster-versions --query 'clusterVersions[?versionStatus==`STANDARD_SUPPORT`].clusterVersion' --output text
+
+# My public IP, for public_access_cidrs (as /32)
+curl -s https://checkip.amazonaws.com
+
+# Only the access-related lines of the plan / only the outputs
+terraform plan -no-color | grep -E '^\s+# .*access|Plan:'
+terraform plan -no-color | grep -A3 'Changes to Outputs'
+
+# After apply: connect kubectl, then check who I am in the cluster (md 7.1, 15.4)
+$(terraform output -raw kubeconfig_command)
+kubectl auth whoami
+kubectl auth can-i --list
+aws eks list-access-entries --cluster-name <cluster>
+aws eks list-associated-access-policies --cluster-name <cluster> --principal-arn <arn>
+```
+
+---
+
+## Phase 3: Addons and Pod Identity
+
+### The plan: bridge 4, a pod gets its own IAM role (md 9)
+
+```text
+ pod (ServiceAccount: aws-node)                    AWS
+   │ AWS SDK: AWS_CONTAINER_CREDENTIALS_FULL_URI
+   ▼
+ eks-pod-identity-agent (DaemonSet, hostNetwork, on every node)
+   │ AssumeRoleForPodIdentity
+   ▼
+ EKS Auth API ── is there an association? cluster + kube-system + aws-node → role?
+   │ yes
+   ▼
+ temporary credentials for the  <cluster>-vpc-cni  role  ──►  EC2 API (ENIs, IPs)
+                               (trust: pods.eks.amazonaws.com, AmazonEKS_CNI_Policy)
+```
+
+| Addon                    | What it does                           | Calls AWS?                                            | Gets                                     | md  |
+| ------------------------ | -------------------------------------- | ----------------------------------------------------- | ---------------------------------------- | --- |
+| `eks-pod-identity-agent` | The Pod Identity agent on every node   | Yes, but the node role's `WorkerNodePolicy` is enough | nothing extra                            | 9.3 |
+| `vpc-cni` (`aws-node`)   | Pod IPs, ENIs                          | **Yes**                                               | **own role**: `AmazonEKS_CNI_Policy`     | 9.6 |
+| `kube-proxy`             | Service → pod routing on each node     | No                                                    | –                                        | 9.6 |
+| `coredns`                | DNS inside the cluster                 | No                                                    | –                                        | 9.6 |
+| `aws-ebs-csi-driver`     | EBS volumes for PersistentVolumeClaims | **Yes**                                               | **own role**: `AmazonEBSCSIDriverPolicy` | 9.6 |
+
+### One generic trust policy, and who decides who gets the role
+
+Every Pod Identity role has the **same** trust policy: `pods.eks.amazonaws.com`, `sts:AssumeRole` + `sts:TagSession`.
+Nothing cluster-specific in it. `sts:TagSession` is needed because Pod Identity attaches session tags
+(cluster, namespace, ServiceAccount), usable for ABAC (md 9.5).
+
+|                                     | IRSA (md 9.2)                                          | Pod Identity (md 9.3)                          |
+| ----------------------------------- | ------------------------------------------------------ | ---------------------------------------------- |
+| Who decides which pod gets the role | The **trust policy** (`:sub` = the ServiceAccount)     | The **association** (cluster + namespace + SA) |
+| Trust policy without a condition    | **Dangerous:** any pod of the cluster could assume it  | **Normal:** the generic trust is the design    |
+| IAM OIDC provider                   | Needed (one per cluster)                               | Not needed                                     |
+| Extra component                     | None                                                   | `eks-pod-identity-agent` addon                 |
+| Where it works                      | Any Kubernetes with a public OIDC issuer, also Fargate | EKS on EC2 nodes only                          |
+| Session tags (ABAC)                 | No                                                     | Yes                                            |
+
+**The sensitive permission with Pod Identity:** `eks:CreatePodIdentityAssociation`. Whoever can create an association
+can give any Pod Identity role to any ServiceAccount. `iam:PassRole` on the role is also required, which limits it.
+
+### The order: a plan cannot show it
+
+Because of `bootstrap_self_managed_addons = false` and no CNI policy on the node role, there is **no CNI**
+until the `vpc-cni` addon exists. So the addons are in two groups:
+
+```text
+cluster
+  │
+  ├─► 1. BEFORE the node group (DaemonSets: "ready" even with 0 nodes)
+  │      eks-pod-identity-agent, vpc-cni (+ Pod Identity role), kube-proxy
+  │
+  ├─► 2. the node group  (nodes start with the CNI already there → Ready)
+  │
+  └─► 3. AFTER the node group (Deployments: they need nodes, otherwise DEGRADED)
+         coredns, aws-ebs-csi-driver (+ Pod Identity role)
+```
+
+| Wrong order                     | Symptom                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| Node group before `vpc-cni`     | Nodes start but stay `NotReady` (no CNI); the node group creation times out           |
+| `coredns` before the node group | The addon is `DEGRADED` (nowhere to schedule its pods); Terraform waits until timeout |
+
+The addons are **in the EKS module** (`addons.tf`), next to the node group, so plain `depends_on` sets the order:
+the node group depends on `aws_eks_addon.before_compute`, `after_compute` depends on the node group.
+`depends_on` also works **backwards on destroy**: the node group is deleted first, the CNI only after it.
+(The `terraform-aws-modules/eks` module calls this `before_compute`.)
+
+### Decisions and why
+
+| Decision                                                                 | Why                                                                                             | md        |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | --------- |
+| **Pod Identity**, not IRSA                                               | Recommended for new EKS clusters: no OIDC provider, generic trust, the binding is an AWS object | 9.4       |
+| VPC CNI with **its own role**, not on the node role                      | The node role only has what the node needs; the CNI's rights belong to the `aws-node` pod only  | 9.6, 12.3 |
+| **One role per addon**, not one shared role                              | "A role belongs to an identity, not to a permission." Shared: the CNI could delete EBS volumes  | 12.2      |
+| Addon roles in the EKS module, from one map (`for_each`)                 | A new addon with AWS rights = one new line (md 13.3 pattern)                                    | 13.3      |
+| The role via the addon's `pod_identity_association` block                | The addon and its association are created and deleted together                                  | 9.6       |
+| `resolve_conflicts_on_create/update = "OVERWRITE"`                       | If something with the same name already exists, the addon takes it over instead of failing      | –         |
+| Addon versions: `data "aws_eks_addon_version"` with `most_recent = true` | See below                                                                                       | –         |
+| Default `gp3` StorageClass **not here**                                  | It is a Kubernetes object, needs the `kubernetes` provider: `platform/` root (phase 5)          | –         |
+
+**Addon versions, option A (chosen) vs B:**
+
+|        | A: `most_recent = true` (chosen)                                   | B: pinned versions in tfvars     |
+| ------ | ------------------------------------------------------------------ | -------------------------------- |
+| Pro    | The template is always fresh, nothing hard-coded goes stale        | Fully predictable                |
+| Con    | A plan can show an upgrade when a new version appears              | Versions must be tracked by hand |
+| Safety | The plan is the approval point: nothing changes without showing up | –                                |
+
+`kubernetes_version = var.kubernetes_version` in the data source, **not** `aws_eks_cluster.this.version`:
+the variable is known at plan time, so the plan shows the real versions. The cluster attribute is
+`known after apply` (no cluster yet), so the data source would be read only during apply, and every
+`addon_version` would be `known after apply` (the bootstrap lesson again).
+
+### ServiceAccount names are fixed by AWS
+
+`aws-node` and `ebs-csi-controller-sa` are **not** my choice: the addon creates these ServiceAccounts in `kube-system`.
+The association only tells EKS "give this role to that (existing) ServiceAccount".
+
+**What a typo would do** (md 9.7, md 6.2):
+
+```text
+association: kube-system / aws-nodee → role       (typo, no such ServiceAccount)
+pod:         kube-system / aws-node
+  → the pod gets NO Pod Identity credentials
+  → the SDK goes on along the credential chain to IMDS (for the node role)
+  → hop limit 1 → timeout → the CNI cannot get IPs → nodes NotReady
+```
+
+The hop limit makes it fail **fast**, but `plan` cannot catch it: Terraform does not know which ServiceAccounts exist.
+Check the real names with the AWS CLI (see Useful commands).
+
+|                                | Addon (VPC CNI, EBS CSI)         | My own app (project repo)                                                                    |
+| ------------------------------ | -------------------------------- | -------------------------------------------------------------------------------------------- |
+| Who creates the ServiceAccount | The addon, with a **fixed name** | **Me**, in the manifest                                                                      |
+| Can I choose the name?         | No                               | Yes, but the association and the Deployment's `serviceAccountName` must use the **same** one |
+
+### Terraform patterns in phase 3
+
+- **Why no `flatten` here** (unlike md 13.3 and my exam task `not_scaling_iam.tf`): there, one role could have
+  **several** policies, so "role × policy" pairs had to be flattened into one map. Here every role has exactly
+  **one** policy, so a simple `for_each` is enough. With several policies per role, `flatten` would come back.
+- **`dynamic` block:** creates a nested block 0 or 1 times (or N times).
+
+  ```hcl
+  dynamic "pod_identity_association" {
+    for_each = each.value.pod_role == null ? [] : [each.value.pod_role]   # [] → 0 blocks, ["vpc-cni"] → 1 block
+    content {
+      role_arn = aws_iam_role.addon[pod_identity_association.value].arn  # iterator name = block name
+    }
+  }
+  ```
+
+  The block-level version of `count = x ? 1 : 0`.
+
+- **`null` as "not set":** `pod_role = null` means "this addon gets no role".
+- **A field that links two maps:** the addon is called `aws-ebs-csi-driver`, its role key is `ebs-csi`
+  (shorter, it goes into the role name). The `pod_role` field connects them.
+
+### Useful commands (phase 3)
+
+```bash
+# Newest addon version for my Kubernetes version, saved into a shell variable.
+# $( ... ) = command substitution: runs the inner command and uses its output.
+VER=$(aws eks describe-addon-versions --addon-name aws-ebs-csi-driver --kubernetes-version 1.37 \
+  --query 'addons[0].addonVersions[0].addonVersion' --output text)
+echo "$VER"
+
+# Which ServiceAccount does the addon use, and which AWS managed policy does AWS recommend for it?
+aws eks describe-addon-configuration --addon-name aws-ebs-csi-driver --addon-version "$VER" \
+  --query 'podIdentityConfiguration'
+
+# Plan lines for the addons, with the real versions and ServiceAccounts
+terraform plan -no-color | grep -E '^\s+# .*eks_addon|Plan:'
+terraform plan -no-color | grep -E 'addon_version|service_account'
+
+# After apply (md 14.2): is the association there, and does the pod really use its own role?
+aws eks list-pod-identity-associations --cluster-name <cluster> --namespace kube-system
+aws eks describe-addon --cluster-name <cluster> --addon-name vpc-cni --query 'addon.status'
+kubectl get pods -n kube-system
+kubectl exec -n kube-system <aws-node-pod> -c aws-node -- env | grep AWS_CONTAINER_CREDENTIALS_FULL_URI
+```
+
+**Bash pitfall:** never type a placeholder like `<the version>` into a command: `<` is input redirection
+("read from the file called `the`"). Use a variable instead.

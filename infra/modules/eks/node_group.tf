@@ -85,7 +85,12 @@ resource "aws_eks_node_group" "system" {
     "node-role" = "system"
   }
 
-  # Hidden dependency: the nodes need their policies to join the cluster, and on delete
-  # the policies must stay until the nodes are gone
-  depends_on = [aws_iam_role_policy_attachment.node]
+  depends_on = [
+    # Hidden dependency: the nodes need their policies to join the cluster, and on delete
+    # the policies must stay until the nodes are gone
+    aws_iam_role_policy_attachment.node,
+    # The CNI (with its Pod Identity role), the Pod Identity agent and kube-proxy must exist BEFORE the nodes,
+    # otherwise the nodes start without a CNI and stay NotReady (see addons.tf)
+    aws_eks_addon.before_compute,
+  ]
 }
