@@ -4,7 +4,14 @@
 project_name = "my-project"
 region       = "eu-west-1"
 
-# Network (defaults shown; uncomment to change)
-# vpc_cidr           = "10.0.0.0/16"
-# az_count           = 3     # 2 or 3
-# single_nat_gateway = false # true = one shared NAT (cheaper, for dev)
+# ---------- Network ----------
+vpc_cidr           = "10.0.0.0/16"
+az_count           = 3     # 2 or 3; production: 3
+single_nat_gateway = false # true = one shared NAT (cheaper, for dev); false = one per AZ (production)
+
+# ---------- EKS ----------
+kubernetes_version = "1.37" # aws eks describe-cluster-versions: use a STANDARD_SUPPORT version
+# Your public IP as /32: curl -s https://checkip.amazonaws.com  (203.0.113.10 is a documentation example IP)
+public_access_cidrs        = ["203.0.113.10/32"]
+cluster_log_types          = ["api", "audit", "authenticator"]
+cluster_log_retention_days = 7
