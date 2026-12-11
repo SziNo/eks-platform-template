@@ -23,4 +23,5 @@ module "eks" {
   public_access_cidrs        = var.public_access_cidrs
   cluster_log_types          = var.cluster_log_types
   cluster_log_retention_days = var.cluster_log_retention_days
+  system_node_group          = var.system_node_group # the whole object (ami_type, sizes, disk) in one argument
 }

@@ -56,3 +56,15 @@ variable "cluster_log_retention_days" {
   description = "Retention of the control plane logs in CloudWatch, in days."
   type        = number
 }
+
+variable "system_node_group" {
+  description = "System managed node group: OS (ami_type), instance types, sizes (min <= desired <= max), disk size."
+  type = object({
+    ami_type       = string
+    instance_types = list(string)
+    min_size       = number
+    desired_size   = number
+    max_size       = number
+    disk_size_gb   = number
+  })
+}

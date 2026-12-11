@@ -15,3 +15,15 @@ kubernetes_version = "1.37" # aws eks describe-cluster-versions: use a STANDARD_
 public_access_cidrs        = ["203.0.113.10/32"]
 cluster_log_types          = ["api", "audit", "authenticator"]
 cluster_log_retention_days = 7
+
+# System node group: platform components only (apps run on Karpenter nodes)
+system_node_group = {
+  # BOTTLEROCKET_x86_64 | BOTTLEROCKET_ARM_64 | AL2023_x86_64_STANDARD | AL2023_ARM_64_STANDARD
+  # The architecture must match the instance type: x86_64 -> t3.*, ARM_64 -> t4g.* (Graviton)
+  ami_type       = "BOTTLEROCKET_x86_64"
+  instance_types = ["t3.medium"] # 2 vCPU, 4 GiB; max 17 pods per node with the VPC CNI
+  min_size       = 2
+  desired_size   = 2
+  max_size       = 3
+  disk_size_gb   = 20 # container images (Bottlerocket: data volume /dev/xvdb)
+}
