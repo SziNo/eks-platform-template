@@ -331,12 +331,16 @@ and Terraform would destroy and re-create those resources. With AZ names as keys
 private_subnets = { for i, az in local.azs : az => cidrsubnet(var.vpc_cidr, 4, i + 1) }
 ```
 
-- **`for_each = aws_subnet.public`:** a `for_each` resource is itself a map, so another resource can loop over it.
-  `each.value` is then the whole subnet object (`each.value.id`).
-- **`toset(...)`:** `for_each` only accepts a map or a set, not a list. In a set, `each.key` is the value itself.
+- **The shared key is the "glue":** `aws_subnet.private` and `aws_route_table.private` both loop over
+  `local.private_subnets`, so they have the same keys (AZ names). In the association,
+  `aws_route_table.private[each.key]` means "the route table in the same AZ as this subnet".
+- **`for_each = aws_subnet.public`:** a `for_each` resource is itself a map (same keys), so another resource
+  can loop over it. `each.value` is then the whole subnet object (`each.value.id`).
+- **`toset(...)`:** `for_each` only accepts a map or a set, not a list. In a set, `each.key` and `each.value`
+  are the same. I use `each.key` everywhere, so in the whole module `each.key` always means "the AZ name".
 - **Map to list for outputs:** `[for s in aws_subnet.private : s.id]` (the EKS module needs a list of IDs).
 - **Conditional expression:** `var.single_nat_gateway ? [local.azs[0]] : local.azs` decides _how many_ NATs exist,
-  another one decides _which_ NAT each private route points to. The same pattern comes back with `enable_karpenter`.
+  another one decides _which_ NAT each private route points to.
 - **`depends_on` only for hidden dependencies:** Terraform finds the order from references.
   The NAT gateway does not reference the Internet Gateway but needs it, so it gets `depends_on`.
 - **`data "aws_availability_zones"`:** no hard-coded AZ names, so the template works in any region.
@@ -350,3 +354,137 @@ terraform plan -no-color | grep -E '^\s+# |Plan:'
 
 Only the resource addresses and the summary. `-no-color` is needed: colored output starts each line with invisible
 ANSI escape codes, so a pattern anchored at the line start (`^`) does not match. CI always uses `-no-color` too.
+
+---
+
+## Phase 2: EKS cluster
+
+### The plan: three of the four bridges (md 6)
+
+```text
+                      AWS world (IAM)                                Kubernetes world (RBAC)
+ ┌──────────────────────────────────────────┐          ┌─────────────────────────────────────────┐
+ │ cluster IAM role  (eks.amazonaws.com)    │ ◄─ 1 ──  │ EKS control plane                       │
+ │   AmazonEKSClusterPolicy                 │          │   authentication_mode = API             │
+ │                                          │          │                                         │
+ │ node IAM role  (ec2.amazonaws.com)       │ ◄─ 2 ──  │ kubelet on the node                     │
+ │   WorkerNode, ECR PullOnly, SSM          │          │   EC2_LINUX access entry (EKS adds it)  │
+ │                                          │          │                                         │
+ │ me: IAM user                             │ ── 3 ──► │ access entry + ClusterAdmin policy      │
+ │ developer role (optional)                │ ── 3 ──► │ access entry + Edit policy, namespace   │
+ └──────────────────────────────────────────┘          └─────────────────────────────────────────┘
+   (bridge 4: ServiceAccount → IAM role = Pod Identity, phase 3)
+```
+
+| Step | What                                                                                     | Where                     | md             |
+| ---- | ---------------------------------------------------------------------------------------- | ------------------------- | -------------- |
+| 2.1  | Cluster IAM role: trust `eks.amazonaws.com`, `AmazonEKSClusterPolicy`                    | `modules/eks/iam.tf`      | 4.2, 6.1       |
+| 2.2  | Log group + EKS cluster: private subnets, `authentication_mode = API`, endpoint to my IP | `modules/eks/main.tf`     | 7.5, 7.6, 14.3 |
+| 2.3  | Node IAM role (no CNI policy) + launch template (IMDSv2, hop limit 1)                    | `iam.tf`, `node_group.tf` | 8.2, 8.4       |
+| 2.4  | System managed node group (Bottlerocket)                                                 | `node_group.tf`           | 8.3, 8.5, 13.4 |
+| 2.5  | Access entries: fixed admin list + optional namespace editors                            | root `access.tf`          | 7.2, 7.4, 7.6  |
+
+### Decisions and why
+
+| Decision                                                                                           | Why                                                                                                                    | md        |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | --------- |
+| Cluster role and node role **in the EKS module**, not in a separate `iam` module                   | They belong to the cluster: created and deleted with it. A module wraps one unit                                       | 12.2      |
+| Access entries **in the root** (`access.tf`)                                                       | Who can enter the cluster is a project decision, and must be visible at a glance, not deep in a module                 | 7.6       |
+| `bootstrap_cluster_creator_admin_permissions = false` + a **fixed admin list**                     | No hidden admin outside the state. Not from `aws_caller_identity`: then whoever runs Terraform would be the admin      | 7.6       |
+| `authentication_mode = "API"`                                                                      | Access entries only, no `aws-auth` ConfigMap (one typo there could lock everyone out, and it was not visible in AWS)   | 7.5       |
+| **No `AmazonEKS_CNI_Policy` on the node role**                                                     | Best practice: the VPC CNI gets its own role with Pod Identity (phase 3). The node role only has what the node needs   | 9.6, 12.3 |
+| `AmazonEC2ContainerRegistryPullOnly` instead of `ReadOnly`                                         | Narrower: pull only, no listing                                                                                        | 8.2       |
+| Launch template: `http_tokens = "required"`, `hop_limit = 1`                                       | Pods cannot reach the node role through IMDS. A broken Pod Identity fails fast instead of silently using the node role | 6.2, 8.4  |
+| Public API endpoint only from **my IP** (`public_access_cidrs`, `0.0.0.0/0` blocked by validation) | Fully private needs a VPN or bastion; this is the practical middle ground                                              | 15.1      |
+| Control plane logs `api`, `audit`, `authenticator`                                                 | The audit log shows who did what on the Kubernetes side: the last resort in debugging                                  | 14.3      |
+| Log group created **before** the cluster, 7-day retention                                          | Otherwise EKS creates it with "never expire", and `destroy` leaves it behind (and it keeps costing money)              | –         |
+| `bootstrap_self_managed_addons = false`                                                            | vpc-cni, coredns, kube-proxy come as **EKS managed addons** in phase 3, no mix of self-managed and managed versions    | 9.6       |
+| `upgrade_policy = STANDARD`                                                                        | At the end of standard support EKS upgrades instead of moving to the more expensive extended support                   | –         |
+| Kubernetes **1.37**                                                                                | The newest `STANDARD_SUPPORT` version (`aws eks describe-cluster-versions`)                                            | –         |
+| System node group: Bottlerocket, `t3.medium`, 2–2–3, on-demand                                     | Small fixed group for platform components. Karpenter cannot run on nodes it launches itself                            | 13.4      |
+
+**Watch out at apply time (handled in phase 3):** the node role has no CNI policy and
+`bootstrap_self_managed_addons = false`, so there is no CNI until the `vpc-cni` addon (with its own Pod Identity role)
+exists. The addon must be created **before** the node group (`depends_on`), otherwise the nodes stay `NotReady`.
+A plan cannot show this.
+
+### Bottlerocket vs Amazon Linux 2023
+
+|                        | Amazon Linux 2023       | Bottlerocket                                                    |
+| ---------------------- | ----------------------- | --------------------------------------------------------------- |
+| What it is             | General-purpose Linux   | Minimal OS, only for running containers                         |
+| Package manager, shell | Yes                     | **No**                                                          |
+| Root file system       | Writable                | **Read-only** (immutable), SELinux enforcing                    |
+| Updates                | Package by package      | The whole OS at once (A/B partitions), can be rolled back       |
+| Attack surface         | Larger                  | Much smaller                                                    |
+| Debugging on the node  | SSM → normal shell      | SSM → control container → admin container (disabled by default) |
+| Disk for images        | Root volume `/dev/xvda` | **Data volume `/dev/xvdb`** (`/dev/xvda` is only the small OS)  |
+
+The device name depends on the OS, so a `local` decides it:
+`startswith(ami_type, "BOTTLEROCKET") ? "/dev/xvdb" : "/dev/xvda"`.
+Resizing the wrong device would fail **silently**: the image volume would just stay small.
+The CPU architecture of `ami_type` must match the instance type (`x86_64` → `t3.*`, `ARM_64` → `t4g.*`).
+
+### Access entries: 401 vs 403 (md 7)
+
+```text
+IAM principal (me)
+   │  aws eks get-token  →  a token from my current AWS identity
+   ▼
+access entry (STANDARD)        = guest list: may I come in?     missing → 401 Unauthorized
+   ▼
+access policy association      = what may I do inside?          too weak → 403 Forbidden
+   AmazonEKSClusterAdminPolicy, scope cluster   ~ cluster-admin
+   AmazonEKSEditPolicy, scope namespace         ~ edit, only in the listed namespaces
+```
+
+- **401:** check _who I am_ (`aws sts get-caller-identity`), then _is there an entry_ (`aws eks list-access-entries`).
+- **403:** `kubectl auth whoami`, `kubectl auth can-i --list`, `aws eks list-associated-access-policies` (wrong policy or scope).
+- An IAM policy like `AdministratorAccess` gives **no** rights inside the cluster. The two worlds are independent.
+- **No node access entry in `access.tf`:** EKS creates the `EC2_LINUX` entry for a managed node group (md 8.3).
+  Karpenter nodes will need one created by me (phase 5), otherwise they never become `Ready`.
+- The admin ARN validation blocks the SSO trap: an access entry needs the role ARN **without** the
+  `aws-reserved/sso.amazonaws.com/` path (md 7.6).
+- After apply: `terraform output -raw kubeconfig_command`, run it, then `kubectl auth whoami`.
+
+### Terraform patterns in phase 2
+
+- **Hidden dependencies again:** the cluster and the node group reference the role ARN but **not** the policy
+  attachment. Without `depends_on = [..._attachment]` Terraform could create them before the policy is attached,
+  and on destroy remove the policy before they are gone.
+- **A reference instead of `depends_on`:** in `access.tf` the association uses
+  `aws_eks_access_entry.admin[each.key].principal_arn` (not `each.value`): same value, but the reference tells
+  Terraform to create the entry first. Prefer a reference; `depends_on` only when there is nothing to reference.
+- **Module output → module input:** `private_subnet_ids = module.network.private_subnet_ids`. This also tells
+  Terraform that the network comes before the EKS cluster.
+- **`object` variable:** the 6 settings of the node group in one variable. Fields of one object can be validated
+  against each other (`min_size <= desired_size <= max_size`) in every Terraform version.
+- **`contains([...], value)`** validates a value against an allowed list (`ami_type`).
+- **`for_each` over a map with readable keys** (`worker`, `ecr_pull`, `ssm`) instead of ARNs:
+  short, stable addresses like `aws_iam_role_policy_attachment.node["ecr_pull"]`.
+- **Fixed base in the module, no extra variable:** the node policies every EKS node needs stay in the module.
+  They are not a project decision, and a typo in tfvars would break the nodes. If a project ever needs extras,
+  the usual pattern is `for_each = merge(local.base_policies, var.additional_policies)`: extras can be added,
+  the base cannot be removed by mistake.
+- **Optional resources:** `for_each` over an empty map (`namespace_editors = {}`) creates **zero** instances.
+
+  | Pattern                          | When                             | Here                                  |
+  | -------------------------------- | -------------------------------- | ------------------------------------- |
+  | `for_each = <map>` (may be `{}`) | 0, 1 or more **named** instances | `namespace_editors`, admin list, NATs |
+  | `count = var.x ? 1 : 0`          | one thing that **exists or not** | `enable_karpenter` (phase 5)          |
+
+- **`name_prefix` on the launch template:** a unique suffix, so a replacement can be created before the old one
+  is deleted, without a name conflict.
+- **`version = latest_version`:** a launch template change creates a new version, and the node group rolls out
+  new nodes one by one (`max_unavailable = 1`).
+
+### Two kinds of "root"
+
+| Term                      | Meaning                                                             | Here                                                          |
+| ------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------- |
+| **Repo root**             | The top folder of the Git repository                                | `eks-platform-template/` (`.gitignore`, `README.md`, `docs/`) |
+| **Terraform root module** | The folder where `terraform init/plan` runs and which calls modules | `infra/` (and `infra/bootstrap/`, later `platform/`)          |
+| **Child module**          | A module called by a root module                                    | `infra/modules/network`, `infra/modules/eks`                  |
+
+`git add infra/` adds the whole Terraform root, its modules included. `git status` after `git add` shows the full
+path of every file, so it is always clear where a change is.

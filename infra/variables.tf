@@ -68,3 +68,25 @@ variable "system_node_group" {
     disk_size_gb   = number
   })
 }
+
+# ---------- Cluster access (md 7) ----------
+variable "cluster_admin_principal_arns" {
+  description = "IAM users/roles that get cluster admin (my own identity, later the CI role). A FIXED list, never from aws_caller_identity (md 7.6)."
+  type        = set(string)
+
+  validation {
+    condition = alltrue([
+      for arn in var.cluster_admin_principal_arns :
+      can(regex("^arn:aws:iam::[0-9]{12}:(user|role)/", arn)) && !strcontains(arn, "aws-reserved/")
+    ])
+    error_message = "Each item must be an IAM user or role ARN. For SSO roles, remove the 'aws-reserved/sso.amazonaws.com/...' path (md 7.6)."
+  }
+}
+
+variable "namespace_editors" {
+  description = "Optional: team name => IAM role that gets 'edit' rights only in the listed namespaces. {} = nobody."
+  type = map(object({
+    principal_arn = string
+    namespaces    = list(string)
+  }))
+}

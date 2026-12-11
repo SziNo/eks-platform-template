@@ -27,3 +27,19 @@ system_node_group = {
   max_size       = 3
   disk_size_gb   = 20 # container images (Bottlerocket: data volume /dev/xvdb)
 }
+
+# ---------- Cluster access (md 7) ----------
+# Your own identity: aws sts get-caller-identity --query Arn --output text
+# SSO roles: arn:aws:iam::<account>:role/AWSReservedSSO_... (WITHOUT the aws-reserved/... path)
+cluster_admin_principal_arns = [
+  "arn:aws:iam::123456789012:user/my-user",
+]
+
+# Optional: team => IAM role with 'edit' rights only in its namespaces. Keep {} if there are no teams.
+namespace_editors = {}
+# namespace_editors = {
+#   team-a = {
+#     principal_arn = "arn:aws:iam::123456789012:role/team-a-developers"
+#     namespaces    = ["team-a"]
+#   }
+# }
