@@ -161,6 +161,70 @@ will be written with the correct delete order. Until the bucket exists, the othe
 
 ## Phase 1: Network
 
+### The plan: what we build and why
+
+The network is the layer under EKS. It decides the **network gate** of md chapter 2:
+can a packet get from A to B at all (route tables, NAT, security groups)?
+
+```text
+VPC 10.0.0.0/16  (enable_dns_hostnames + enable_dns_support: EKS needs both)
+│
+├── Internet Gateway ─────────────── the door to the internet
+│
+├── public subnets (1 per AZ, /24) ──── route: 0.0.0.0/0 → Internet Gateway
+│     • the NAT gateways live here
+│     • internet-facing load balancers live here
+│     • tag: kubernetes.io/role/elb = 1
+│
+└── private subnets (1 per AZ, /20) ─── route: 0.0.0.0/0 → NAT gateway (of the same AZ)
+      • nodes and pods run here
+      • tag: kubernetes.io/role/internal-elb = 1
+      • tag: karpenter.sh/discovery = <cluster name>
+```
+
+| Decision                                      | Why                                                                                                    | md      |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------- |
+| Nodes in **private** subnets                  | Not reachable from the internet. Outgoing traffic (ECR pull, AWS APIs) goes through NAT                | 2       |
+| NAT gateway                                   | Without it private nodes cannot pull images: `ImagePullBackOff` with a **timeout**, not `AccessDenied` | 2, 14.1 |
+| Private subnets are **large** (/20 = 4096 IP) | With the VPC CNI **every pod** gets a real VPC IP; a small subnet runs out fast                        | 8.1     |
+| Public subnets are **small** (/24 = 256 IP)   | Only NAT gateways and load balancers live there                                                        | –       |
+| `kubernetes.io/role/elb` / `internal-elb`     | The **LB Controller** finds the subnets for public / internal load balancers by these tags             | 11.1    |
+| `karpenter.sh/discovery`                      | **Karpenter** finds the subnets for new nodes by this tag (`EC2NodeClass` `subnetSelectorTerms`)       | 13.4    |
+| No `map_public_ip_on_launch`                  | Default `false`: an instance launched into a public subnet by mistake still gets no public IP          | –       |
+
+### Decisions that cost money (in production)
+
+| Setting              | My choice                  | Cheaper option           | Trade-off                                                                                               |
+| -------------------- | -------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `az_count`           | **3** (production pattern) | 2 (EKS needs at least 2) | More AZs = more resilience and more choice for Karpenter                                                |
+| `single_nat_gateway` | **false** (one NAT per AZ) | true (one shared NAT)    | One NAT costs roughly $30–35/month + traffic. Shared NAT: if its AZ fails, no AZ can reach the internet |
+
+In my earlier practice projects I always used one NAT. Here I use the production pattern on purpose;
+the apply at the end runs for about an hour only, then everything is destroyed.
+
+**The switch:** with `single_nat_gateway = true` the plan drops from 24 to 20 resources (2 EIPs and 2 NATs less).
+The private route tables stay **one per AZ in both modes**: switching only changes the route target,
+the route tables are not destroyed and re-created.
+
+```text
+single_nat_gateway = false (production)          single_nat_gateway = true (dev)
+private-1a ─► NAT-1a ─┐                          private-1a ─┐
+private-1b ─► NAT-1b ─┼─► IGW ─► internet        private-1b ─┼─► NAT-1a ─► IGW ─► internet
+private-1c ─► NAT-1c ─┘                          private-1c ─┘
+```
+
+### CIDR math with `cidrsubnet()`
+
+`cidrsubnet(prefix, newbits, netnum)` adds `newbits` bits to the prefix and returns the `netnum`-th block.
+
+| Subnets | Formula                          | Result (3 AZs)                                 |
+| ------- | -------------------------------- | ---------------------------------------------- |
+| public  | `cidrsubnet(vpc_cidr, 8, i)`     | `10.0.0.0/24`, `10.0.1.0/24`, `10.0.2.0/24`    |
+| private | `cidrsubnet(vpc_cidr, 4, i + 1)` | `10.0.16.0/20`, `10.0.32.0/20`, `10.0.48.0/20` |
+
+The `+ 1` keeps them apart: all public subnets fit into `10.0.0.0/20`, the private ones start at the next /20.
+Try it without AWS: `terraform console` in the root, then e.g. `cidrsubnet("10.0.0.0/16", 4, 1)`.
+
 ### The `infra/` root backend: where the state lives
 
 The S3 backend needs three things, and they come from two places:
@@ -225,3 +289,64 @@ There is no apply yet, so the state bucket does not exist and `init` with the S3
 Git reads a `.gitignore` in **every** folder, but its rules only apply to that folder and below.
 An `infra/.gitignore` would not protect `platform/backend.hcl`. So there is exactly one `.gitignore`, in the root.
 How I noticed: `git check-ignore -v` printed `infra/.gitignore:11` instead of `.gitignore:11`.
+
+### Variables: no defaults, everything in `terraform.tfvars`
+
+- **No `default` in the root variables:** every decision is visible in one place (`terraform.tfvars`),
+  nothing is hidden in the code. `terraform.tfvars.example` shows a new project exactly what to decide.
+- **No `default` in the module variables either:** a module is an explicit contract. If the root forgets an input,
+  `terraform validate` fails right away (`Missing required argument`), without any AWS call.
+  With a default it would silently run with a wrong value (e.g. a wrong cluster name in the Karpenter subnet tag).
+- **Each root has its own `terraform.tfvars`** and cannot see the other roots' variables.
+  `project_name` is duplicated in `infra/bootstrap/` and `infra/` on purpose, and must be the same.
+  _Idea for later:_ one shared `common.tfvars` used by every root (`terraform plan -var-file=../common.tfvars`).
+- **An empty plan is a useful check:** before any resource exists, `No changes` proves that the provider can log in
+  to AWS (the credential chain works, md 6.2) and that the variables are valid.
+
+### Module structure
+
+Terraform does **not** require any file names: it reads every `.tf` file in a folder together.
+`main.tf` + `variables.tf` + `outputs.tf` is the recommended **standard module structure**;
+`versions.tf` (`required_providers`: where the provider comes from, minimum version) is recommended too.
+
+| File                 | Version constraint                   |
+| -------------------- | ------------------------------------ |
+| Root `versions.tf`   | `~>`: the root pins the exact range  |
+| Module `versions.tf` | `>=`: the module only sets a minimum |
+
+**Always run `init`, `plan`, `validate` from the root**, never inside a module folder.
+`terraform fmt -recursive` also formats the `modules/` subfolders.
+
+A resource's full address in the state includes the module: `module.network.aws_subnet.private["eu-west-1b"]`.
+This is the address for `terraform state show` or `terraform import`.
+
+### Terraform patterns used in the network module
+
+**`for_each` on a map with AZ names as keys, not `count`.**
+`count` uses indexes (`[0]`, `[1]`, `[2]`). Removing an item from the middle shifts every later index,
+and Terraform would destroy and re-create those resources. With AZ names as keys
+(`aws_subnet.private["eu-west-1b"]`), every subnet has a stable address.
+
+```hcl
+private_subnets = { for i, az in local.azs : az => cidrsubnet(var.vpc_cidr, 4, i + 1) }
+```
+
+- **`for_each = aws_subnet.public`:** a `for_each` resource is itself a map, so another resource can loop over it.
+  `each.value` is then the whole subnet object (`each.value.id`).
+- **`toset(...)`:** `for_each` only accepts a map or a set, not a list. In a set, `each.key` is the value itself.
+- **Map to list for outputs:** `[for s in aws_subnet.private : s.id]` (the EKS module needs a list of IDs).
+- **Conditional expression:** `var.single_nat_gateway ? [local.azs[0]] : local.azs` decides _how many_ NATs exist,
+  another one decides _which_ NAT each private route points to. The same pattern comes back with `enable_karpenter`.
+- **`depends_on` only for hidden dependencies:** Terraform finds the order from references.
+  The NAT gateway does not reference the Internet Gateway but needs it, so it gets `depends_on`.
+- **`data "aws_availability_zones"`:** no hard-coded AZ names, so the template works in any region.
+  `slice(names, 0, var.az_count)` takes the first N.
+
+### Useful command: a short plan
+
+```bash
+terraform plan -no-color | grep -E '^\s+# |Plan:'
+```
+
+Only the resource addresses and the summary. `-no-color` is needed: colored output starts each line with invisible
+ANSI escape codes, so a pattern anchored at the line start (`^`) does not match. CI always uses `-no-color` too.
