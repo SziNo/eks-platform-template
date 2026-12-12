@@ -33,3 +33,14 @@ module "ecr" {
   repositories = var.ecr_repositories
   force_delete = var.ecr_force_delete
 }
+
+module "github_oidc" {
+  source = "./modules/github-oidc"
+
+  name                 = var.project_name
+  github_repo          = var.github_repo
+  github_environment   = var.github_environment
+  create_oidc_provider = var.create_github_oidc_provider
+  state_bucket_name    = var.state_bucket_name
+  ecr_repository_arns  = module.ecr.repository_arns # the ecr-push role may push only to these
+}

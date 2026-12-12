@@ -29,6 +29,7 @@ system_node_group = {
 }
 
 # ---------- Cluster access (md 7) ----------
+# People only; the CI apply role is added automatically.
 # Your own identity: aws sts get-caller-identity --query Arn --output text
 # SSO roles: arn:aws:iam::<account>:role/AWSReservedSSO_... (WITHOUT the aws-reserved/... path)
 cluster_admin_principal_arns = [
@@ -50,3 +51,13 @@ ecr_repositories = ["backend", "frontend"]
 # false (production): destroy fails while a repository still has images, so images are never lost by accident.
 # true: destroy deletes repositories with their images (for short-lived test environments).
 ecr_force_delete = false
+
+# ---------- GitHub OIDC / CI (md 10) ----------
+# THIS repository (in a repo created from the template: the new repo, not the template)
+github_repo        = "my-org/my-repo"
+github_environment = "production"
+# Only ONE GitHub OIDC provider per account. Check: aws iam list-open-id-connect-providers
+# true = none yet, create it; false = it exists (e.g. from another project), look it up.
+create_github_oidc_provider = true
+# Output of infra/bootstrap (terraform output -raw state_bucket_name), the same as in backend.hcl
+state_bucket_name = "<project>-tfstate-<account_id>-<region>"

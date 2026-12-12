@@ -71,7 +71,7 @@ variable "system_node_group" {
 
 # ---------- Cluster access (md 7) ----------
 variable "cluster_admin_principal_arns" {
-  description = "IAM users/roles that get cluster admin (my own identity, later the CI role). A FIXED list, never from aws_caller_identity (md 7.6)."
+  description = "IAM users/roles that get cluster admin (people). The CI apply role is added automatically. Never from aws_caller_identity (md 7.6)."
   type        = set(string)
 
   validation {
@@ -100,4 +100,25 @@ variable "ecr_repositories" {
 variable "ecr_force_delete" {
   description = "true = destroy also deletes repositories with images (short-lived test env). false = safer (production)."
   type        = bool
+}
+
+# ---------- GitHub OIDC / CI (md 10) ----------
+variable "github_repo" {
+  description = "This repository as owner/repo (the OIDC trust is limited to it). In a repo created from the template: the NEW repo."
+  type        = string
+}
+
+variable "github_environment" {
+  description = "GitHub environment for the apply job, e.g. production (required reviewers are set on it in phase 6)."
+  type        = string
+}
+
+variable "create_github_oidc_provider" {
+  description = "true = create the GitHub OIDC provider; false = it already exists in the account (check: aws iam list-open-id-connect-providers)."
+  type        = bool
+}
+
+variable "state_bucket_name" {
+  description = "Name of the Terraform state bucket (output of infra/bootstrap; the same as in backend.hcl)."
+  type        = string
 }
