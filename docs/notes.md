@@ -878,3 +878,298 @@ terraform output ci_role_arns
 # After apply: is the CI apply role in the cluster?
 aws eks list-access-entries --cluster-name <cluster>
 ```
+
+---
+
+## Phase 5: Platform root (LB Controller, Karpenter, Gateway API, StorageClass)
+
+### The plan: everything that runs INSIDE the cluster, with its AWS rights
+
+```text
+platform/  (aws + helm + kubernetes providers; state key: platform/terraform.tfstate)
+│
+├── modules/lb-controller ── RBAC (chart) + IAM role (Pod Identity, customer managed policy from the official JSON)
+│      watches Services / Ingresses / Gateway objects → creates NLB / ALB in AWS (tag-scoped, md 4.5)
+│
+├── modules/karpenter  (count = enable_karpenter)
+│      node role + EC2_LINUX access entry (WE create it, md 8.3) + discovery tag on the cluster SG
+│      SQS queue + EventBridge rules (interruption warnings)
+│      controller role (Pod Identity) + 6 policies, iam:PassRole ONLY the node role (md 4.6)
+│      Helm: Karpenter (OCI) + local chart karpenter-nodes (EC2NodeClass + NodePool)
+│      the controller runs on the SYSTEM node group (nodeSelector node-role=system)
+│
+├── storage.tf ── default gp3 StorageClass for the EBS CSI driver (phase 3)
+│
+└── gateway.tf ── Envoy Gateway (RBAC only, NO IAM role) + local chart platform-gateway
+       EnvoyProxy (NLB annotations) → the LB Controller creates the NLB; GatewayClass; Gateway (allowedRoutes)
+```
+
+**Limit:** this root can only be checked with `terraform validate` (and the charts with `helm lint` / `helm template`)
+until `infra/` is applied. The `helm` and `kubernetes` providers connect to the cluster during `plan`, and
+`data "aws_eks_cluster"` fails if the cluster does not exist. That is exactly why there are two roots.
+Order at the end: `bootstrap` → `infra` apply → `platform` plan + apply.
+
+### Structure: modules for units, flat files for small things
+
+| Part          | Form                    | Why                                                                                    |
+| ------------- | ----------------------- | -------------------------------------------------------------------------------------- |
+| LB Controller | module                  | A unit: IAM policy + role + association + Helm release                                 |
+| Karpenter     | module with **`count`** | A big unit; one `count = var.enable_karpenter ? 1 : 0` switches 15+ resources on / off |
+| StorageClass  | flat file               | One resource                                                                           |
+| Gateway       | flat file + local chart | Two Helm releases, no AWS part                                                         |
+
+- **Module-level `count`:** without it every resource would need its own `count` and every reference a `[0]`.
+  With it: `module.karpenter[0].<output>`.
+- **A chart lives next to the code that installs it:** `modules/karpenter/charts/karpenter-nodes` (the module
+  installs it, so the module stays self-contained), `platform/charts/platform-gateway` (the root `gateway.tf` installs it).
+- _Alternative:_ md 13.2 shows flat files for the whole platform root (a simpler sketch). Modules are better here
+  because of the Karpenter switch and to keep each component in one place.
+
+### How Terraform logs in to the cluster
+
+```hcl
+exec = {
+  api_version = "client.authentication.k8s.io/v1beta1"
+  command     = "aws"
+  args        = ["eks", "get-token", "--cluster-name", var.cluster_name, "--region", var.region]
+}
+```
+
+- The same login as `kubectl` (md 7.1): every request gets a fresh token (valid 15 minutes) made from the
+  **current** AWS identity. Locally that is me, in CI the apply role. That is why the CI apply role needs an access entry.
+- `cluster_ca_certificate` (base64-decoded) lets Terraform trust the API server's TLS certificate.
+- helm provider 3.x: `kubernetes = { ... }` is an **object attribute**; the kubernetes provider uses **blocks**.
+  One `local` feeds both.
+- kubernetes provider **3.x**: always the `_v1` resources (e.g. `kubernetes_storage_class_v1`); the old unversioned
+  names are the kind of thing a major version removes.
+- `cluster_name` is a **variable** (from `infra: terraform output -raw cluster_name`), not a copied formula,
+  so a naming change in `infra/` cannot silently break the link.
+
+### AWS Load Balancer Controller
+
+| Decision                                                        | Why                                                                                                                  | md       |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------- |
+| Own code (not a community module)                               | Learning; and the customer managed policy pattern                                                                    | 4.3      |
+| **Customer managed** policy from the official `iam_policy.json` | Long and versioned: a standalone object. Its ARN has MY account ID, not `aws`                                        | 4.3      |
+| `iam_policy.json` downloaded for the chart's **app** version    | The policy changes with the controller: chart version, app version and policy file move together                     | –        |
+| `region` and `vpcId` in the chart values                        | The controller would read them from IMDS, but **hop limit 1** (phase 2) blocks pods: it would time out and not start | 8.4      |
+| No `eks.amazonaws.com/role-arn` annotation                      | That is IRSA (md 9.2); Pod Identity uses the association                                                             | 9.2, 9.3 |
+| `depends_on` the association                                    | Credentials are set up when a pod is created: the association must exist first                                       | 9.7      |
+| `replicaCount = 2`, `nodeSelector node-role=system`             | Its webhooks must not be a single point of failure; platform components run on the system nodes                      | –        |
+
+**Tag conditions in the official policy** (md 4.5):
+
+| Key                         | Means                                                  |
+| --------------------------- | ------------------------------------------------------ |
+| `aws:RequestTag/<key>`      | the tag the **request** wants to put on a new resource |
+| `aws:ResourceTag/<key>`     | the tag **already on** an existing resource            |
+| `Null … "false"` / `"true"` | the tag is **present** / **missing**                   |
+
+So the controller can only modify and delete load balancers that carry its cluster tag, and cannot put that tag
+onto someone else's resource to "adopt" it.
+
+### LB Controller vs Karpenter: independent, but built the same way
+
+|                       | AWS Load Balancer Controller                         | Karpenter                                 |
+| --------------------- | ---------------------------------------------------- | ----------------------------------------- |
+| Watches in Kubernetes | `Service` (LoadBalancer), `Ingress`, Gateway objects | **Pending pods** that do not fit anywhere |
+| Creates in AWS        | **load balancers** (NLB, ALB), target groups         | **EC2 instances** (nodes)                 |
+| Gate (md 2)           | traffic can **get in** to the cluster                | pods have **somewhere to run**            |
+
+Both: a controller pod, its own IAM role with Pod Identity, a Helm chart. Dependencies in this root:
+
+```text
+LB Controller ◄── Envoy Gateway (needs an NLB in front of its proxy)   → gateway depends_on the LB Controller
+Karpenter          independent                                          → needs the system nodes and the CNI
+gp3 StorageClass   independent                                          → needs the EBS CSI driver (phase 3)
+```
+
+### Karpenter: own code, four parts
+
+**Decision:** own code. _Alternative:_ the `terraform-aws-modules/eks` Karpenter submodule (md 13.4 suggests it
+because the controller policy is long and changes with versions). I chose own code to learn every piece;
+the price is that I have to compare the policies with the official template at every Karpenter upgrade.
+
+| File              | What                                                                                                      | md            |
+| ----------------- | --------------------------------------------------------------------------------------------------------- | ------------- |
+| `node.tf`         | node role (separate from the system nodes), **`EC2_LINUX` access entry**, discovery tag on the cluster SG | 8.2, 8.3, 8.5 |
+| `interruption.tf` | SQS queue + queue policy + 4 EventBridge rules                                                            | 4.3           |
+| `controller.tf`   | 6 customer managed policies, controller role, association                                                 | 4.5, 4.6, 9.3 |
+| `helm.tf`         | Karpenter chart (OCI) + local `karpenter-nodes` chart                                                     | 13.4          |
+
+**`node.tf`:**
+
+- A **separate** node role: another group of nodes = its own identity (md 8.5, 12.2).
+- **The `EC2_LINUX` access entry is created by me.** For the managed node group EKS did it (phase 2); for Karpenter
+  nobody does. Without it the instances start in EC2 (and cost money) but never appear in `kubectl get nodes`:
+  the kubelet gets 401 (md 8.3, md 14.1).
+- `aws_ec2_tag` adds ONE tag to a resource created by someone else (the cluster SG made by EKS), without Terraform
+  taking over the whole resource. Importing the SG would make Terraform fight with EKS over it.
+
+**`interruption.tf`:** AWS warns in advance (spot interruption ~2 min, rebalance recommendation, instance state
+change, scheduled maintenance via AWS Health), EventBridge rules forward the events to SQS, Karpenter drains the node.
+
+- The **queue policy is a resource-based policy** (md 4.3) with a **service principal** (`events.amazonaws.com`, md 4.1),
+  plus the same `aws:SecureTransport` Deny as the state bucket.
+- The **read** right is in the controller role's identity-based policy. Within one account, one side allowing it
+  is enough (md 4.4); "both sides must allow" only applies **across accounts**.
+- `message_retention_seconds = 300`: a 2-minute warning is useless after 5 minutes.
+
+**`controller.tf`: how the policies are scoped.** Karpenter tags everything it creates
+(`kubernetes.io/cluster/<cluster>=owned`, `eks:eks-cluster-name`, `karpenter.sh/nodepool`), and the policies only
+allow actions on resources with these tags.
+
+| Condition operator                          | Meaning                                                          |
+| ------------------------------------------- | ---------------------------------------------------------------- |
+| `StringEquals` / `StringLike`               | exact match / pattern with `*` (e.g. "the nodepool tag exists")  |
+| `StringEqualsIfExists`                      | checked only if the key is in the request                        |
+| `ForAllValues:StringEquals` + `aws:TagKeys` | EVERY tag key in the request must be in the list                 |
+| `aws:RequestedRegion`                       | limits actions that cannot be limited to resources (`Describe*`) |
+| `iam:PassedToService`                       | PassRole only to a given service (here: `ec2.amazonaws.com`)     |
+
+- **`iam:PassRole` only on the Karpenter node role** (md 4.6): without it Karpenter could launch an instance with
+  any role, e.g. an admin role. The theoretical example of phase 4 is real code here.
+
+**Six policies, not one: a hidden AWS limit.** A managed policy can be at most **6144 characters**. One policy with
+all 18 statements would exceed it, and the **apply** would fail (`LimitExceeded`) — neither `validate` nor `plan`
+can show this. The official template splits the rights by responsibility, and so do I:
+`node-lifecycle`, `iam-integration`, `eks-integration`, `interruption`, `zonal-shift`, `resource-discovery`.
+A role can have 10 managed policies by default.
+
+**How I checked my policy against the official one** (this found 2 statements I did not know about:
+`AllowUnscopedInstanceProfileListAction` and `AllowZonalShiftStatusReadOnly`, and the 6-policy split):
+
+```bash
+# The official CloudFormation template for the chart version in use
+curl -fsSL -o /tmp/karpenter-cfn.yaml \
+  "https://raw.githubusercontent.com/aws/karpenter-provider-aws/v<version>/website/content/en/preview/getting-started/getting-started-with-karpenter/cloudformation.yaml"
+
+# Statement names: official vs mine ([A-Za-z0-9]: "EC2" has a digit; the official file uses "Sid": "..." in JSON)
+diff <(grep -oE '"?Sid"?: *"?[A-Za-z0-9]+' /tmp/karpenter-cfn.yaml | grep -oE '[A-Za-z0-9]+$' | sort -u) \
+     <(grep -ohE 'sid += "[A-Za-z0-9]+"' modules/karpenter/controller.tf modules/karpenter/interruption.tf \
+         | grep -oE '"[A-Za-z0-9]+"' | tr -d '"' | sort -u)
+
+# Which statement is in which official policy
+awk '/^  [A-Za-z]+Policy:$/ {p=$1} /"Sid":/ {gsub(/[",]/, "", $2); print p, $2}' /tmp/karpenter-cfn.yaml
+
+# The content of one official statement
+grep -n -A14 '"Sid": "<name>"' /tmp/karpenter-cfn.yaml
+```
+
+Remaining, harmless differences: `DenyHTTP` (official) = my `DenyInsecureTransport`; my `AllowEventBridgeToSend`
+has no `Sid` in the official template.
+
+**`helm.tf`:**
+
+- **OCI registry** (`oci://public.ecr.aws/karpenter`): the chart is stored like a container image, no `helm repo add`.
+- `controller.env AWS_REGION` and `nodeSelector node-role=system`: the same IMDS lesson as the LB Controller,
+  and Karpenter must not run on nodes it launches itself.
+- The Karpenter chart installs the **CRDs** (NodePool, EC2NodeClass). Our objects come from a local chart **after** it.
+
+### Why a local Helm chart for CRD objects
+
+| Option                                            | Problem / benefit                                                                                                      |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `kubernetes_manifest`                             | Checks the CRD already during **plan**, but the CRD is installed in the same apply → first plan fails                  |
+| `kubectl_manifest` (community `kubectl` provider) | Works, but an extra, non-HashiCorp provider                                                                            |
+| **Local Helm chart** (chosen)                     | `helm_release` does not check CRDs at plan time; values come from tfvars; testable without a cluster (`helm template`) |
+
+Used twice: `karpenter-nodes` (EC2NodeClass + NodePool) and `platform-gateway` (EnvoyProxy, GatewayClass, Gateway).
+
+### EC2NodeClass and NodePool
+
+| Object         | Question                          | Here                                                                                                                                                       |
+| -------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EC2NodeClass` | **How** does a node look in AWS?  | Bottlerocket alias, the Karpenter node role (by name), subnets + SG by discovery tag, IMDSv2 + hop limit 1, gp3 encrypted volumes (xvda 4Gi OS, xvdb data) |
+| `NodePool`     | **Which** nodes and **how many**? | amd64, spot + on-demand, categories c/m/t, generation > 4, `expireAfter 720h`, **limits** 16 vCPU / 64 GiB, consolidation                                  |
+
+- **`limits` is a cost ceiling for the whole pool:** a broken Deployment cannot launch unlimited EC2; extra pods stay Pending.
+- **Consolidation** (`WhenEmptyOrUnderutilized`): empty or underused nodes are removed, pods packed onto fewer nodes.
+- **`expireAfter: 720h`:** every node is replaced after 30 days: fresh AMIs without manual work.
+- **Label `node-role=apps`** on Karpenter nodes vs `node-role=system` on the managed node group.
+- The `ami_alias` validation allows **only Bottlerocket**: the block device mappings assume its two volumes.
+  `bottlerocket@latest` follows new releases; production would pin a version.
+- **Destroy:** deleting the NodePool does not wait until Karpenter has terminated its instances.
+  `teardown.sh` runs `kubectl delete nodepools --all` and waits for the nodes to disappear **before** `terraform destroy`.
+
+### Helm templates are not YAML
+
+- `{{ ... }}` is Go template syntax, rendered by Helm **before** the file becomes YAML.
+- **A YAML formatter breaks it:** Prettier turned `{{ required ... }}` into `{ { required ... } }` and even split lines,
+  so Helm saw a YAML map instead of a template (`invalid map key`). Fix: `.prettierignore` in the repo root:
+  `**/charts/*/templates/`. Safest: write templates with a heredoc from the terminal (`cat > file <<'EOF'`).
+- **Red underlines in VS Code are cosmetic:** the YAML extension cannot read templates. The Microsoft Kubernetes
+  extension gives them a "helm" language mode. **The source of truth is `helm lint` and `helm template`**,
+  like `terraform validate` for Terraform, not the editor's colors.
+- `required "message" .Values.x` = the Helm version of "no defaults": a missing value fails with my message.
+  Other helpers: `| quote` (as string), `toJson` (a list as `["a","b"]`), `printf`, `.Release.Namespace`.
+
+### Default gp3 StorageClass
+
+- The EBS CSI driver creates no StorageClass. A PVC without `storageClassName` gets the **default** one.
+- `WaitForFirstConsumer`: an EBS volume lives in ONE AZ; it is created only when the pod is scheduled, in that pod's AZ.
+- `reclaim_policy = "Delete"` (chosen for the template / test): deleting the PVC deletes the volume, nothing orphaned.
+  _Alternative:_ `Retain` for production databases, so an accidental PVC deletion does not delete the data.
+- StorageClass parameters are always **strings** (`encrypted = "true"`).
+
+### Gateway API with Envoy Gateway
+
+**Decision:** Envoy Gateway behind an NLB. _Alternative:_ the LB Controller's own Gateway API support (ALB):
+fewer components, but a newer feature and tied to AWS. Envoy Gateway (CNCF) shows that **not every controller needs
+an IAM role**: it only gets RBAC, and the LB Controller does the AWS work (md 13.5).
+
+```text
+internet → NLB (created by the LB Controller) → Envoy proxy pods (namespace gateway)
+         → HTTPRoutes in project namespaces (only with label gateway-access=true) → app Services
+```
+
+| Object         | Owner                     | Says                                                                                    |
+| -------------- | ------------------------- | --------------------------------------------------------------------------------------- |
+| `EnvoyProxy`   | platform                  | the proxy Service gets NLB annotations: `type external`, `nlb-target-type ip`, `scheme` |
+| `GatewayClass` | platform                  | Gateways of class `envoy` are implemented by Envoy Gateway                              |
+| `Gateway`      | platform                  | entry point: listener HTTP:80, `allowedRoutes` from labelled namespaces                 |
+| `HTTPRoute`    | developers (project repo) | which host / path goes to which Service                                                 |
+
+- **`nlb-target-type: ip`:** traffic goes straight to pod IPs (VPC CNI, md 8.1); `internet-facing` → public
+  subnets with the `kubernetes.io/role/elb` tag from phase 1. Phase 1 and phase 5 meet here.
+- **`allowedRoutes: from: Selector`**, not `All`: a random namespace cannot attach routes to the public entry point
+  and hijack paths. Permissions also live **in the Gateway API objects**, not only in RBAC (md 13.6).
+  After apply: `kubectl label namespace <ns> gateway-access=true`.
+- **HTTP only in the template;** HTTPS (a certificate for the project's domain) is added in the project repo.
+- **`depends_on = [module.lb_controller]`** (a dependency on a whole module): on destroy Envoy Gateway goes first,
+  so the LB Controller can still delete the NLB; otherwise the NLB is orphaned and keeps costing money.
+- `helm show crds <chart>` prints a chart's CRDs: a way to check that a field exists in that version, without a cluster.
+
+### Chart versions: with or without "v"
+
+| Chart                        | Version format     | Source                                              |
+| ---------------------------- | ------------------ | --------------------------------------------------- |
+| aws-load-balancer-controller | `3.7.1`            | `helm search repo eks/aws-load-balancer-controller` |
+| karpenter                    | `1.15.4` (no v)    | `gh release view --repo aws/karpenter-provider-aws` |
+| gateway-helm (Envoy)         | `v1.10.1` (with v) | `gh release view --repo envoyproxy/gateway`         |
+
+Every project tags its charts its own way; a wrong `v` is a "chart not found" error at apply time.
+
+### Useful commands (phase 5)
+
+```bash
+# Chart versions and contents (no cluster needed)
+helm repo add eks https://aws.github.io/eks-charts && helm search repo eks/aws-load-balancer-controller
+helm show chart  oci://public.ecr.aws/karpenter/karpenter --version 1.15.4
+helm show values oci://public.ecr.aws/karpenter/karpenter --version 1.15.4   # every configurable value
+helm show crds   oci://docker.io/envoyproxy/gateway-helm --version v1.10.1   # the CRD schemas
+
+# Save chart versions into shell variables
+LBC_APP_VERSION=$(helm search repo eks/aws-load-balancer-controller -o json | jq -r '.[0].app_version')
+
+# Test a local chart without a cluster (a test values file in /tmp, not in the repo)
+helm lint     modules/karpenter/charts/karpenter-nodes -f /tmp/karpenter-nodes-test-values.yaml
+helm template karpenter-nodes modules/karpenter/charts/karpenter-nodes -f /tmp/karpenter-nodes-test-values.yaml
+helm template platform-gateway charts/platform-gateway -f /tmp/platform-gateway-test-values.yaml --namespace gateway
+
+# Create several files at once (bash brace expansion)
+touch modules/karpenter/{versions,variables,node,interruption,controller,helm,outputs}.tf
+
+# Did a formatter break a Helm template?
+grep -n '{ {' charts/*/templates/*.yaml modules/*/charts/*/templates/*.yaml
+```
