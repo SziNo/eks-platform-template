@@ -1,4 +1,4 @@
-# Every value comes from Terraform (platform/gateway.tf). Empty on purpose: the templates use `required`.
+# Every value comes from Terraform (terraform/platform/gateway.tf). Empty on purpose: the templates use `required`.
 gatewayName: ""
 scheme: ""              # internet-facing | internal
 allowedRoutesLabel:     # only namespaces with this label may attach HTTPRoutes to the Gateway (md 13.6)

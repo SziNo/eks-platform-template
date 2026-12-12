@@ -11,8 +11,8 @@ provider "aws" {
 }
 
 # ==========================================================================================
-# How Terraform logs in to the cluster (the reason why platform/ is a separate root).
-# The cluster is looked up by NAME: it must already exist (created by infra/). Until infra/ is applied,
+# How Terraform logs in to the cluster (the reason why terraform/platform/ is a separate root).
+# The cluster is looked up by NAME: it must already exist (created by terraform/infra/). Until terraform/infra/ is applied,
 # this root can only be checked with `terraform validate`, not with `plan`.
 # ==========================================================================================
 data "aws_eks_cluster" "this" {
@@ -22,7 +22,7 @@ data "aws_eks_cluster" "this" {
 locals {
   # The same login as kubectl on my machine (md 7.1): every request gets a fresh token from
   # `aws eks get-token`, made from the CURRENT AWS identity (me locally, the CI apply role in CI).
-  # No stored token or kubeconfig file. The identity needs an access entry (infra/access.tf).
+  # No stored token or kubeconfig file. The identity needs an access entry (terraform/infra/access.tf).
   cluster_auth = {
     host                   = data.aws_eks_cluster.this.endpoint
     cluster_ca_certificate = base64decode(data.aws_eks_cluster.this.certificate_authority[0].data) # trust the API server's TLS cert

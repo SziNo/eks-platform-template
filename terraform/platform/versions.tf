@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.0" # same major version as infra/
+      version = "~> 6.0" # same major version as terraform/infra/
     }
     helm = {
       source  = "hashicorp/helm"
@@ -16,7 +16,7 @@ terraform {
     }
   }
 
-  # Partial configuration, like infra/: the bucket comes from backend.hcl.
+  # Partial configuration, like terraform/infra/: the bucket comes from backend.hcl.
   # Its own key: one bucket, a separate state file for each root.
   backend "s3" {
     key          = "platform/terraform.tfstate"

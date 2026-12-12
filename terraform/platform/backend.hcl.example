@@ -1,4 +1,4 @@
-# Copy to backend.hcl (git-ignored). The same bucket as infra/ (output of infra/bootstrap):
+# Copy to backend.hcl (git-ignored). The same bucket as terraform/infra/ (output of terraform/bootstrap):
 #   cp backend.hcl.example backend.hcl
 #   terraform init -backend-config=backend.hcl
 bucket = "<project>-tfstate-<account_id>-<region>"

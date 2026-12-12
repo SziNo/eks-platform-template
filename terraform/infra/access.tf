@@ -11,7 +11,7 @@
 # ==========================================================================================
 
 locals {
-  # Cluster admins = the people from tfvars + the CI apply role (it applies platform/: Helm charts, CRDs, md 7.4).
+  # Cluster admins = the people from tfvars + the CI apply role (it applies terraform/platform/: Helm charts, CRDs, md 7.4).
   # A MAP with fixed keys, not a set: the CI role ARN is "known after apply" until the first apply,
   # and for_each KEYS must be known at plan time (values may be unknown). md 7.6
   #

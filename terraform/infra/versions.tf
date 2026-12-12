@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.0" # same major version as infra/bootstrap
+      version = "~> 6.0" # same major version as terraform/bootstrap
     }
   }
 

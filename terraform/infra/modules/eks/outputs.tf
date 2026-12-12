@@ -1,4 +1,4 @@
-# The platform/ root (Helm, Kubernetes providers) and kubectl need these
+# The terraform/platform/ root (Helm, Kubernetes providers) and kubectl need these
 output "cluster_name" {
   description = "Name of the EKS cluster."
   value       = aws_eks_cluster.this.name

@@ -119,6 +119,6 @@ variable "create_github_oidc_provider" {
 }
 
 variable "state_bucket_name" {
-  description = "Name of the Terraform state bucket (output of infra/bootstrap; the same as in backend.hcl)."
+  description = "Name of the Terraform state bucket (output of terraform/bootstrap; the same as in backend.hcl)."
   type        = string
 }

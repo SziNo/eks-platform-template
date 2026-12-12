@@ -19,7 +19,7 @@ resource "aws_iam_policy" "this" {
   policy      = file("${path.module}/iam_policy.json") # path.module = the folder of THIS module
 }
 
-# The same generic Pod Identity trust as in infra/ (md 9.3): WHO gets the role is decided by the association
+# The same generic Pod Identity trust as in terraform/infra/ (md 9.3): WHO gets the role is decided by the association
 data "aws_iam_policy_document" "pod_identity_assume_role" {
   statement {
     actions = ["sts:AssumeRole", "sts:TagSession"]

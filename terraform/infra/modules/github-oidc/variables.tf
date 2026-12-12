@@ -24,7 +24,7 @@ variable "create_oidc_provider" {
 }
 
 variable "state_bucket_name" {
-  description = "Terraform state bucket (from infra/bootstrap). The read-only plan role still has to write the .tflock lock file."
+  description = "Terraform state bucket (from terraform/bootstrap). The read-only plan role still has to write the .tflock lock file."
   type        = string
 }
 

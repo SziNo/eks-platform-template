@@ -1,7 +1,7 @@
 # No defaults on purpose: every value comes from terraform.tfvars.
 
 variable "project_name" {
-  description = "Short project name (the same as in infra/)."
+  description = "Short project name (the same as in terraform/infra/)."
   type        = string
 
   validation {
@@ -11,7 +11,7 @@ variable "project_name" {
 }
 
 variable "region" {
-  description = "AWS region (the same as in infra/)."
+  description = "AWS region (the same as in terraform/infra/)."
   type        = string
 
   validation {
@@ -21,7 +21,7 @@ variable "region" {
 }
 
 variable "cluster_name" {
-  description = "Name of the EKS cluster created by infra/ (infra: terraform output -raw cluster_name)."
+  description = "Name of the EKS cluster created by terraform/infra/ (infra: terraform output -raw cluster_name)."
   type        = string
 }
 
