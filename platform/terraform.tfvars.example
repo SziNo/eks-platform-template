@@ -15,3 +15,15 @@ lb_controller_chart_version = "3.7.1"
 # true: Karpenter launches the app nodes (production pattern).
 # false: only the system managed node group (simpler projects; apps then run on the system nodes).
 enable_karpenter = true
+# gh release view --repo aws/karpenter-provider-aws --json tagName --jq .tagName   (without the v)
+# When you change it, compare modules/karpenter/controller.tf with that version's CloudFormation template.
+karpenter_chart_version = "1.15.4"
+
+karpenter_node_pool = {
+  ami_alias           = "bottlerocket@latest"   # production: pin a version, e.g. "bottlerocket@v1.x.y"
+  data_volume_size_gb = 20                      # Bottlerocket data volume (/dev/xvdb): container images
+  capacity_types      = ["spot", "on-demand"]   # spot is much cheaper; on-demand is the fallback
+  instance_categories = ["c", "m", "t"]         # compute, general purpose, burstable
+  cpu_limit           = 16                      # max vCPUs of ALL Karpenter nodes together (cost ceiling)
+  memory_limit_gi     = 64                      # max memory of ALL Karpenter nodes together
+}

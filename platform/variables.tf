@@ -36,3 +36,20 @@ variable "enable_karpenter" {
   description = "true = Karpenter launches nodes for the apps. false = only the system managed node group (simpler, cheaper projects)."
   type        = bool
 }
+
+variable "karpenter_chart_version" {
+  description = "Karpenter chart version, without the v (gh release view --repo aws/karpenter-provider-aws). The controller policies are checked against this version's CloudFormation template."
+  type        = string
+}
+
+variable "karpenter_node_pool" {
+  description = "Karpenter nodes: AMI alias, data volume, capacity types, instance categories, CPU / memory limits of the whole pool."
+  type = object({
+    ami_alias           = string
+    data_volume_size_gb = number
+    capacity_types      = list(string)
+    instance_categories = list(string)
+    cpu_limit           = number
+    memory_limit_gi     = number
+  })
+}

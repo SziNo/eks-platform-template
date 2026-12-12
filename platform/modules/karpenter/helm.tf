@@ -1,0 +1,79 @@
+# ==========================================================================================
+# Karpenter itself (the controller), from its official OCI Helm chart.
+# The chart also installs the CRDs (NodePool, EC2NodeClass, NodeClaim); our own NodePool / EC2NodeClass
+# come from a small local chart below, AFTER this release (the CRDs must exist first).
+# ==========================================================================================
+resource "helm_release" "karpenter" {
+  name       = "karpenter"
+  repository = "oci://public.ecr.aws/karpenter" # OCI registry: a chart stored like a container image
+  chart      = "karpenter"
+  version    = var.chart_version
+  namespace  = "kube-system"
+
+  values = [yamlencode({
+    settings = {
+      clusterName       = var.cluster_name
+      interruptionQueue = aws_sqs_queue.interruption.name # interruption.tf
+    }
+
+    serviceAccount = {
+      name = local.service_account # "karpenter": must match the Pod Identity association (controller.tf)
+      # No eks.amazonaws.com/role-arn annotation: that would be IRSA (md 9.2)
+    }
+
+    controller = {
+      # IMDS is out of reach for pods (hop limit 1, md 8.4): the region is given explicitly, like for the LB Controller
+      env = [
+        { name = "AWS_REGION", value = var.region },
+      ]
+    }
+
+    # Karpenter must NOT run on nodes it launches itself (chicken-and-egg, md 13.4):
+    # the system managed node group (label from phase 2)
+    nodeSelector = {
+      "node-role" = "system"
+    }
+  })]
+
+  # The controller role and its association must exist before the pods start (md 9.7)
+  depends_on = [
+    aws_eks_pod_identity_association.controller,
+    aws_iam_role_policy_attachment.controller,
+  ]
+}
+
+# ==========================================================================================
+# Our own EC2NodeClass + NodePool, from the local chart in charts/karpenter-nodes.
+# Why a local chart (not kubernetes_manifest): kubernetes_manifest checks the NodePool CRD already
+# during PLAN, but the CRD is only installed by the Karpenter release above, in the same apply.
+# helm_release does not check CRDs at plan time.
+#
+# Destroy order: this release is deleted BEFORE the Karpenter release (depends_on works backwards too),
+# but deleting a NodePool does not wait until Karpenter has terminated its EC2 instances.
+# So teardown.sh first runs `kubectl delete nodepools --all` and waits until the nodes are gone (md 13.4).
+# ==========================================================================================
+resource "helm_release" "nodes" {
+  name      = "karpenter-nodes"
+  chart     = "${path.module}/charts/karpenter-nodes" # a local folder instead of a repository
+  namespace = "kube-system"                           # only where Helm stores the release; the objects are cluster-wide
+
+  values = [yamlencode({
+    clusterName    = var.cluster_name
+    nodeRoleName   = aws_iam_role.node.name # node.tf
+    amiAlias       = var.node_pool.ami_alias
+    dataVolumeSize = "${var.node_pool.data_volume_size_gb}Gi"
+
+    nodePool = {
+      capacityTypes      = var.node_pool.capacity_types
+      instanceCategories = var.node_pool.instance_categories
+      cpuLimit           = tostring(var.node_pool.cpu_limit)
+      memoryLimit        = "${var.node_pool.memory_limit_gi}Gi"
+    }
+  })]
+
+  depends_on = [
+    helm_release.karpenter,                       # the CRDs (NodePool, EC2NodeClass) come with it
+    aws_eks_access_entry.node,                    # new nodes must be able to join (md 8.3)
+    aws_ec2_tag.cluster_security_group_discovery, # the EC2NodeClass finds the SG by this tag
+  ]
+}

@@ -9,6 +9,33 @@ variable "cluster_security_group_id" {
 }
 
 variable "region" {
-  description = "AWS region: used in the ARNs and conditions of the controller policy."
+  description = "AWS region: used in the ARNs and conditions of the controller policy, and passed to the controller."
   type        = string
+}
+
+variable "chart_version" {
+  description = "Karpenter Helm chart version (= the Karpenter release without the v, e.g. 1.15.4)."
+  type        = string
+}
+
+variable "node_pool" {
+  description = "What nodes Karpenter may launch (EC2NodeClass + NodePool of the local chart)."
+  type = object({
+    ami_alias           = string       # e.g. "bottlerocket@latest" (production: pin a version)
+    data_volume_size_gb = number       # Bottlerocket data volume (/dev/xvdb): container images
+    capacity_types      = list(string) # "spot", "on-demand"
+    instance_categories = list(string) # e.g. ["c", "m", "t"]
+    cpu_limit           = number       # max vCPUs of ALL nodes of the pool together
+    memory_limit_gi     = number       # max memory (GiB) of ALL nodes of the pool together
+  })
+
+  validation {
+    condition     = startswith(var.node_pool.ami_alias, "bottlerocket@")
+    error_message = "ami_alias must be a Bottlerocket alias (e.g. bottlerocket@latest): the block device mappings assume Bottlerocket's two volumes."
+  }
+
+  validation {
+    condition     = length(var.node_pool.capacity_types) > 0 && alltrue([for t in var.node_pool.capacity_types : contains(["spot", "on-demand"], t)])
+    error_message = "capacity_types must contain \"spot\" and/or \"on-demand\"."
+  }
 }

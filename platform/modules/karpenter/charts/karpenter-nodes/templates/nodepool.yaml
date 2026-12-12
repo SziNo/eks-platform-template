@@ -1,0 +1,41 @@
+# WHICH nodes and HOW MANY Karpenter may launch
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+spec:
+  template:
+    metadata:
+      labels:
+        node-role: apps # app pods can target these nodes; the system nodes are labelled node-role=system
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"] # Bottlerocket x86_64, like the system node group
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: {{ toJson .Values.nodePool.capacityTypes }} # spot first (cheaper), on-demand as fallback
+        - key: karpenter.k8s.aws/instance-category
+          operator: In
+          values: {{ toJson .Values.nodePool.instanceCategories }} # c = compute, m = general, t = burstable
+        - key: karpenter.k8s.aws/instance-generation
+          operator: Gt
+          values: ["4"] # no old instance generations
+
+      expireAfter: 720h # every node is replaced after 30 days: fresh AMIs and patches without manual work
+
+  # A hard ceiling for ALL nodes of this pool together: a bug or a runaway deployment cannot launch unlimited EC2
+  limits:
+    cpu: {{ required "nodePool.cpuLimit is required" .Values.nodePool.cpuLimit | quote }}
+    memory: {{ required "nodePool.memoryLimit is required" .Values.nodePool.memoryLimit | quote }}
+
+  # Consolidation: empty or underused nodes are removed and their pods packed onto fewer, cheaper nodes
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m

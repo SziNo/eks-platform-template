@@ -1,0 +1,47 @@
+# HOW a Karpenter node looks on the AWS side
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: default
+spec:
+  # The Karpenter node role (node.tf), by NAME. Karpenter creates an instance profile from it and passes it
+  # to the new instances: that is why the controller has iam:PassRole on exactly this role (md 4.6).
+  role: {{ required "nodeRoleName is required" .Values.nodeRoleName | quote }}
+
+  # Bottlerocket, like the system node group. "@latest" follows new releases; production would pin a version.
+  amiSelectorTerms:
+    - alias: {{ required "amiAlias is required" .Values.amiAlias | quote }}
+
+  # Subnets and security groups by the discovery tag (phase 1 subnets, the cluster SG tagged in node.tf)
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: {{ required "clusterName is required" .Values.clusterName | quote }}
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: {{ .Values.clusterName | quote }}
+
+  # The same IMDS protection as the system nodes (md 8.4): pods cannot reach the node role
+  metadataOptions:
+    httpEndpoint: enabled
+    httpProtocolIPv6: disabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+
+  # Bottlerocket has TWO volumes (the same trap as the launch template in phase 2):
+  # /dev/xvda = the small OS volume, /dev/xvdb = data: container images and containers
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: 4Gi
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+    - deviceName: /dev/xvdb
+      ebs:
+        volumeSize: {{ required "dataVolumeSize is required" .Values.dataVolumeSize }}
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+
+  tags:
+    Name: {{ printf "%s-karpenter" .Values.clusterName | quote }}
