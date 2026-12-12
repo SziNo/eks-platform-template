@@ -15,6 +15,7 @@ module "karpenter" {
 
   cluster_name              = var.cluster_name
   cluster_security_group_id = data.aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
+  region                    = var.region
 }
 
 # Next: gateway.tf, storage.tf
