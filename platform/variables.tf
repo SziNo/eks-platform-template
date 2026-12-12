@@ -30,3 +30,9 @@ variable "lb_controller_chart_version" {
   description = "aws-load-balancer-controller chart version (helm search repo eks/aws-load-balancer-controller). modules/lb-controller/iam_policy.json must match its APP version."
   type        = string
 }
+
+# ---------- Karpenter ----------
+variable "enable_karpenter" {
+  description = "true = Karpenter launches nodes for the apps. false = only the system managed node group (simpler, cheaper projects)."
+  type        = bool
+}

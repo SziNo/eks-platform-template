@@ -10,3 +10,8 @@ cluster_name = "my-project-eks"
 # helm repo add eks https://aws.github.io/eks-charts && helm search repo eks/aws-load-balancer-controller
 # When you change it, download modules/lb-controller/iam_policy.json for the matching APP version too.
 lb_controller_chart_version = "3.7.1"
+
+# ---------- Karpenter ----------
+# true: Karpenter launches the app nodes (production pattern).
+# false: only the system managed node group (simpler projects; apps then run on the system nodes).
+enable_karpenter = true
