@@ -43,3 +43,10 @@ namespace_editors = {}
 #     namespaces    = ["team-a"]
 #   }
 # }
+
+# ---------- ECR ----------
+# One repository per container image; the full name is <project_name>/<repository>
+ecr_repositories = ["backend", "frontend"]
+# false (production): destroy fails while a repository still has images, so images are never lost by accident.
+# true: destroy deletes repositories with their images (for short-lived test environments).
+ecr_force_delete = false

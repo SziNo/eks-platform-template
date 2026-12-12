@@ -90,3 +90,14 @@ variable "namespace_editors" {
     namespaces    = list(string)
   }))
 }
+
+# ---------- ECR ----------
+variable "ecr_repositories" {
+  description = "ECR repositories, one per container image, e.g. [\"backend\", \"frontend\"]."
+  type        = set(string)
+}
+
+variable "ecr_force_delete" {
+  description = "true = destroy also deletes repositories with images (short-lived test env). false = safer (production)."
+  type        = bool
+}

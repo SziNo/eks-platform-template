@@ -25,3 +25,11 @@ module "eks" {
   cluster_log_retention_days = var.cluster_log_retention_days
   system_node_group          = var.system_node_group # the whole object (ami_type, sizes, disk) in one argument
 }
+
+module "ecr" {
+  source = "./modules/ecr"
+
+  name         = var.project_name
+  repositories = var.ecr_repositories
+  force_delete = var.ecr_force_delete
+}

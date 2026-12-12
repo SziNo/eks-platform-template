@@ -13,3 +13,8 @@ output "kubeconfig_command" {
   description = "Command that configures kubectl for this cluster."
   value       = "aws eks update-kubeconfig --name ${module.eks.cluster_name} --region ${var.region}"
 }
+
+output "ecr_repository_urls" {
+  description = "ECR repository URLs by name (CI pushes images here, tagged with the commit SHA)."
+  value       = module.ecr.repository_urls
+}
