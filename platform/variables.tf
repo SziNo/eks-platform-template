@@ -59,3 +59,16 @@ variable "envoy_gateway_chart_version" {
   description = "Envoy Gateway chart version, WITH the v (gh release view --repo envoyproxy/gateway), e.g. v1.10.1."
   type        = string
 }
+
+variable "gateway" {
+  description = "The platform Gateway: its name, and whether its NLB is public (internet-facing) or only inside the VPC (internal)."
+  type = object({
+    name   = string
+    scheme = string
+  })
+
+  validation {
+    condition     = contains(["internet-facing", "internal"], var.gateway.scheme)
+    error_message = "gateway.scheme must be internet-facing or internal."
+  }
+}

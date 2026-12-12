@@ -31,3 +31,8 @@ karpenter_node_pool = {
 # ---------- Gateway API (Envoy Gateway) ----------
 # gh release view --repo envoyproxy/gateway --json tagName --jq .tagName   (WITH the v)
 envoy_gateway_chart_version = "v1.10.1"
+
+gateway = {
+  name   = "public"
+  scheme = "internet-facing" # internet-facing: public NLB (public subnets); internal: only inside the VPC
+}

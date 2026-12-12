@@ -1,0 +1,20 @@
+# The entry point, owned by the PLATFORM team (md 13.6). Developers only write HTTPRoutes in their own
+# namespaces (project repo), and only namespaces with the allowedRoutes label can attach to this Gateway.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ required "gatewayName is required" .Values.gatewayName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  gatewayClassName: envoy
+  listeners:
+    # HTTP only in the template; HTTPS (a certificate for the project's domain) is added in the project repo
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Selector # not "All": a random namespace cannot hijack paths on the public entry point
+          selector:
+            matchLabels:
+              {{ required "allowedRoutesLabel.key is required" .Values.allowedRoutesLabel.key }}: {{ required "allowedRoutesLabel.value is required" .Values.allowedRoutesLabel.value | quote }}

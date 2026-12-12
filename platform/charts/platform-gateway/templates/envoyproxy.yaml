@@ -1,0 +1,22 @@
+# How the Envoy proxy is deployed. The important part: the annotations on its LoadBalancer Service.
+# Envoy Gateway does not call AWS (no IAM role): the AWS Load Balancer Controller sees these annotations
+# and creates an NLB for the Service (md 11.1, 13.5).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: nlb
+  namespace: {{ .Release.Namespace }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2 # one proxy pod down must not take the whole entry point down
+      envoyService:
+        annotations:
+          # "external": the LB Controller handles this Service, not the old in-tree cloud provider
+          service.beta.kubernetes.io/aws-load-balancer-type: external
+          # "ip": the NLB sends traffic straight to the pod IPs (VPC CNI: every pod has a VPC IP, md 8.1)
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+          # internet-facing: in the PUBLIC subnets (tag kubernetes.io/role/elb, phase 1); internal: private subnets
+          service.beta.kubernetes.io/aws-load-balancer-scheme: {{ required "scheme is required" .Values.scheme | quote }}

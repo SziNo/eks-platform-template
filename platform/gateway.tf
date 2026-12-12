@@ -20,4 +20,25 @@ resource "helm_release" "envoy_gateway" {
   depends_on = [module.lb_controller]
 }
 
-# The GatewayClass, the EnvoyProxy (NLB settings) and the Gateway: next step (5b), from a local chart
+# Our EnvoyProxy (NLB settings), GatewayClass and Gateway, from the local chart in charts/platform-gateway.
+# A local chart, not kubernetes_manifest: the CRDs only exist after the release above (same reason as Karpenter).
+resource "helm_release" "platform_gateway" {
+  name             = "platform-gateway"
+  chart            = "${path.module}/charts/platform-gateway"
+  namespace        = "gateway" # the platform team's namespace: the Gateway and its Envoy proxy live here
+  create_namespace = true
+
+  values = [yamlencode({
+    gatewayName = var.gateway.name
+    scheme      = var.gateway.scheme
+
+    # Project namespaces need this label to attach HTTPRoutes (md 13.6), e.g.:
+    #   kubectl label namespace helpdesk gateway-access=true
+    allowedRoutesLabel = {
+      key   = "gateway-access"
+      value = "true"
+    }
+  })]
+
+  depends_on = [helm_release.envoy_gateway] # the Gateway API and EnvoyProxy CRDs come with it
+}
