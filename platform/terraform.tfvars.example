@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (git-ignored) and set your own values:
+#   cp terraform.tfvars.example terraform.tfvars
+# project_name and region: the same as in infra/
+project_name = "my-project"
+region       = "eu-west-1"
+# infra/: terraform output -raw cluster_name
+cluster_name = "my-project-eks"
