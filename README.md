@@ -11,20 +11,23 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 - **Infrastructure as Code:** Terraform with remote state in S3, split into separate roots and reusable modules
 - **EKS access the modern way:** access entries instead of the `aws-auth` ConfigMap
 - **Least-privilege pod permissions:** EKS Pod Identity for every component that calls AWS
-- **Platform add-ons:** AWS Load Balancer Controller, Karpenter, Gateway API, EBS CSI driver
+- **Platform add-ons:** AWS Load Balancer Controller, Karpenter, Gateway API (Envoy Gateway), EBS CSI driver
 - **Keyless CI/CD:** GitHub Actions with OIDC federation (no long-lived AWS keys)
 
 ## Repository structure
 
 ```text
-infra/bootstrap/   S3 bucket for the Terraform remote state
-infra/             VPC, EKS cluster, node groups, IAM, access entries, ECR, GitHub OIDC roles
-platform/          In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API
+terraform/
+├── bootstrap/     S3 bucket for the Terraform remote state (its own small, local state)
+├── infra/         VPC, EKS cluster, node groups, IAM, access entries, add-ons, ECR, GitHub OIDC roles
+└── platform/      In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API (Envoy Gateway), gp3 StorageClass
 apps/              Empty in the template: your application goes here
 k8s/               Empty in the template: your application's Kubernetes manifests
 .github/workflows/ CI/CD pipelines
 docs/              Learning notes: the "why" behind the design
 ```
+
+Three separate Terraform roots, applied in this order: `bootstrap` → `infra` → `platform` (destroyed in reverse).
 
 ## Using this template
 
@@ -39,15 +42,16 @@ docs/              Learning notes: the "why" behind the design
 2. Set your own values. Copy every `*.example` file to its real name (`terraform.tfvars`, `backend.hcl`)
    and fill it in. The real files are git-ignored. The values that are different in every new repo:
 
-   | Value                          | Where                                         | Note                                                                                                       |
-   | ------------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-   | `project_name`                 | `infra/bootstrap/` and `infra/` tfvars        | must be the same in both                                                                                   |
-   | `public_access_cidrs`          | `infra/terraform.tfvars`                      | your IP as `/32`: `curl -s https://checkip.amazonaws.com`                                                  |
-   | `cluster_admin_principal_arns` | `infra/terraform.tfvars`                      | your IAM identity: `aws sts get-caller-identity --query Arn --output text`                                 |
-   | `github_repo`                  | `infra/terraform.tfvars`                      | the **new** repo (`owner/repo`): the CI roles trust only this repo                                         |
-   | `create_github_oidc_provider`  | `infra/terraform.tfvars`                      | only one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers` (exists → `false`) |
-   | `state_bucket_name`            | `infra/terraform.tfvars`, `infra/backend.hcl` | output of `infra/bootstrap`                                                                                |
-   | `ecr_repositories`             | `infra/terraform.tfvars`                      | one repository per container image of your app                                                             |
+   | Value                          | Where                                                                                               | Note                                                                                                       |
+   | ------------------------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+   | `project_name`                 | `terraform/bootstrap/` and `terraform/infra/` tfvars                                                | must be the same in both                                                                                   |
+   | `public_access_cidrs`          | `terraform/infra/terraform.tfvars`                                                                  | your IP as `/32`: `curl -s https://checkip.amazonaws.com`                                                  |
+   | `cluster_admin_principal_arns` | `terraform/infra/terraform.tfvars`                                                                  | your IAM identity: `aws sts get-caller-identity --query Arn --output text`                                 |
+   | `github_repo`                  | `terraform/infra/terraform.tfvars`                                                                  | the **new** repo (`owner/repo`): the CI roles trust only this repo                                         |
+   | `create_github_oidc_provider`  | `terraform/infra/terraform.tfvars`                                                                  | only one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers` (exists → `false`) |
+   | `state_bucket_name`            | `terraform/infra/terraform.tfvars`, `terraform/infra/backend.hcl`, `terraform/platform/backend.hcl` | output of `terraform/bootstrap`                                                                            |
+   | `ecr_repositories`             | `terraform/infra/terraform.tfvars`                                                                  | one repository per container image of your app                                                             |
+   | `cluster_name`                 | `terraform/platform/terraform.tfvars`                                                               | output of `terraform/infra`: `terraform output -raw cluster_name`                                          |
 
 3. Apply the repository settings. **Settings are not copied from a template**, so run these for every new repo:
 
@@ -103,7 +107,7 @@ docs/              Learning notes: the "why" behind the design
 
 ## Projects built from this template
 
-- _Coming soon:_ MERN helpdesk (React, Express, MongoDB)
+- _Coming soon:_ the first project will be chosen once the template is finished.
 
 ## Security notes
 

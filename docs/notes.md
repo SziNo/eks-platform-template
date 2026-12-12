@@ -13,7 +13,7 @@ This repo is a **GitHub template repository**: the reusable EKS platform _withou
 For each new project, "Use this template" creates a new repo with these files (but without the Git history),
 and the application goes into that new repo (e.g. a MERN helpdesk first, later React + Java + Postgres).
 
-- **In the template:** `infra/` (network, EKS, IAM, access entries), `platform/` (add-ons), Terraform workflows.
+- **In the template:** `terraform/infra/` (network, EKS, IAM, access entries), `terraform/platform/` (add-ons), Terraform workflows.
 - **In each project repo:** `apps/`, the app's Kubernetes manifests in `k8s/`, the app's CI/CD.
 
 In the template, `apps/` and `k8s/` are empty placeholders (only a `.gitkeep`).
@@ -24,20 +24,20 @@ GitHub repo name (used in the OIDC trust policy, md 10.2) all come from variable
 **Trade-off:** a template is a copy. Later fixes in the template do not flow into projects created earlier.
 (A possible fix later: versioned Terraform modules referenced by Git tag.)
 
-### Why `infra/` and `platform/` are two separate Terraform roots
+### Why `terraform/infra/` and `terraform/platform/` are two separate Terraform roots
 
 A **root** is a folder where you run `terraform init/plan/apply`. Each root has its **own state**.
 
-| Root               | What it creates                                                            | Providers                   |
-| ------------------ | -------------------------------------------------------------------------- | --------------------------- |
-| `infra/bootstrap/` | The S3 bucket for the remote state                                         | `aws`                       |
-| `infra/`           | VPC, EKS cluster, node groups, IAM roles, access entries, ECR              | `aws`                       |
-| `platform/`        | Things running _inside_ the cluster: LB Controller, Karpenter, Gateway API | `aws`, `helm`, `kubernetes` |
+| Root                   | What it creates                                                            | Providers                   |
+| ---------------------- | -------------------------------------------------------------------------- | --------------------------- |
+| `terraform/bootstrap/` | The S3 bucket for the remote state                                         | `aws`                       |
+| `terraform/infra/`     | VPC, EKS cluster, node groups, IAM roles, access entries, ECR              | `aws`                       |
+| `terraform/platform/`  | Things running _inside_ the cluster: LB Controller, Karpenter, Gateway API | `aws`, `helm`, `kubernetes` |
 
 **The main reason:** the `helm` and `kubernetes` providers need to connect to the cluster
 (its endpoint and a token). In a single root, Terraform would have to configure these providers
 _before_ the cluster exists. That is a chicken-and-egg problem. Two roots solve it:
-first `infra/` creates the cluster, then `platform/` connects to it.
+first `terraform/infra/` creates the cluster, then `terraform/platform/` connects to it.
 
 **Other benefits:**
 
@@ -103,7 +103,7 @@ even as the repo admin. Running the ruleset `POST` again would create a second r
 
 **`gh api` flags:** `-f` sends a string, `-F` sends a typed value (`false` becomes a boolean, not `"false"`).
 
-### The bootstrap root (`infra/bootstrap/`)
+### The bootstrap root (`terraform/bootstrap/`)
 
 **Flat on purpose, no module.** A module is worth it when it wraps a _unit_ with its own inputs and outputs
 (e.g. "a VPC with subnets and NAT") or is reused. The bootstrap is ~6 resources, runs once, and must stay
@@ -162,7 +162,7 @@ will be written with the correct delete order. Until the bucket exists, the othe
 
 ```bash
 # Git: which rule ignores a path? (file:line, "::" = not ignored; the path does not have to exist)
-git check-ignore -v -n terraform.tfstate infra/terraform.tfvars .env.example
+git check-ignore -v -n terraform.tfstate terraform/infra/terraform.tfvars .env.example
 
 # GitHub: repo and settings
 gh repo view --json visibility,isTemplate,url
@@ -248,7 +248,7 @@ private-1c ─► NAT-1c ─┘                          private-1c ─┘
 
 The `+ 1` keeps them apart: all public subnets fit into `10.0.0.0/20`, the private ones start at the next /20.
 
-### The `infra/` root backend: where the state lives
+### The `terraform/infra/` root backend: where the state lives
 
 The S3 backend needs three things, and they come from two places:
 
@@ -310,8 +310,9 @@ There is no apply yet, so the state bucket does not exist and `init` with the S3
 ### One `.gitignore`, in the repo root
 
 Git reads a `.gitignore` in **every** folder, but its rules only apply to that folder and below.
-An `infra/.gitignore` would not protect `platform/backend.hcl`. So there is exactly one `.gitignore`, in the root.
-How I noticed: `git check-ignore -v` printed `infra/.gitignore:11` instead of `.gitignore:11`.
+A `.gitignore` inside `terraform/infra/` would not protect `terraform/platform/backend.hcl`. So there is exactly one `.gitignore`, in the root.
+How I noticed: `git check-ignore -v` printed `infra/.gitignore:11` instead of `.gitignore:11`
+(this was before the restructure, when the root was still `infra/`).
 
 ### Variables: no defaults, everything in `terraform.tfvars`
 
@@ -321,7 +322,7 @@ How I noticed: `git check-ignore -v` printed `infra/.gitignore:11` instead of `.
   `terraform validate` fails right away (`Missing required argument`), without any AWS call.
   With a default it would silently run with a wrong value (e.g. a wrong cluster name in the Karpenter subnet tag).
 - **Each root has its own `terraform.tfvars`** and cannot see the other roots' variables.
-  `project_name` is duplicated in `infra/bootstrap/` and `infra/` on purpose, and must be the same.
+  `project_name` is duplicated in `terraform/bootstrap/` and `terraform/infra/` on purpose, and must be the same.
   _Idea for later:_ one shared `common.tfvars` used by every root (`terraform plan -var-file=../common.tfvars`).
 - **An empty plan is a useful check:** before any resource exists, `No changes` proves that the provider can log in
   to AWS (the credential chain works, md 6.2) and that the variables are valid.
@@ -505,13 +506,13 @@ access policy association      = what may I do inside?          too weak → 403
 
 ### Two kinds of "root"
 
-| Term                      | Meaning                                                             | Here                                                          |
-| ------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------- |
-| **Repo root**             | The top folder of the Git repository                                | `eks-platform-template/` (`.gitignore`, `README.md`, `docs/`) |
-| **Terraform root module** | The folder where `terraform init/plan` runs and which calls modules | `infra/` (and `infra/bootstrap/`, later `platform/`)          |
-| **Child module**          | A module called by a root module                                    | `infra/modules/network`, `infra/modules/eks`                  |
+| Term                      | Meaning                                                             | Here                                                                         |
+| ------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| **Repo root**             | The top folder of the Git repository                                | `eks-platform-template/` (`.gitignore`, `README.md`, `docs/`)                |
+| **Terraform root module** | The folder where `terraform init/plan` runs and which calls modules | `terraform/infra/` (and `terraform/bootstrap/`, later `terraform/platform/`) |
+| **Child module**          | A module called by a root module                                    | `terraform/infra/modules/network`, `terraform/infra/modules/eks`             |
 
-`git add infra/` adds the whole Terraform root, its modules included. `git status` after `git add` shows the full
+`git add terraform/infra/` adds the whole Terraform root, its modules included. `git status` after `git add` shows the full
 path of every file, so it is always clear where a change is.
 
 ### Useful commands (phase 2)
@@ -610,16 +611,16 @@ the node group depends on `aws_eks_addon.before_compute`, `after_compute` depend
 
 ### Decisions and why
 
-| Decision                                                                 | Why                                                                                             | md        |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | --------- |
-| **Pod Identity**, not IRSA                                               | Recommended for new EKS clusters: no OIDC provider, generic trust, the binding is an AWS object | 9.4       |
-| VPC CNI with **its own role**, not on the node role                      | The node role only has what the node needs; the CNI's rights belong to the `aws-node` pod only  | 9.6, 12.3 |
-| **One role per addon**, not one shared role                              | "A role belongs to an identity, not to a permission." Shared: the CNI could delete EBS volumes  | 12.2      |
-| Addon roles in the EKS module, from one map (`for_each`)                 | A new addon with AWS rights = one new line (md 13.3 pattern)                                    | 13.3      |
-| The role via the addon's `pod_identity_association` block                | The addon and its association are created and deleted together                                  | 9.6       |
-| `resolve_conflicts_on_create/update = "OVERWRITE"`                       | If something with the same name already exists, the addon takes it over instead of failing      | –         |
-| Addon versions: `data "aws_eks_addon_version"` with `most_recent = true` | See below                                                                                       | –         |
-| Default `gp3` StorageClass **not here**                                  | It is a Kubernetes object, needs the `kubernetes` provider: `platform/` root (phase 5)          | –         |
+| Decision                                                                 | Why                                                                                              | md        |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | --------- |
+| **Pod Identity**, not IRSA                                               | Recommended for new EKS clusters: no OIDC provider, generic trust, the binding is an AWS object  | 9.4       |
+| VPC CNI with **its own role**, not on the node role                      | The node role only has what the node needs; the CNI's rights belong to the `aws-node` pod only   | 9.6, 12.3 |
+| **One role per addon**, not one shared role                              | "A role belongs to an identity, not to a permission." Shared: the CNI could delete EBS volumes   | 12.2      |
+| Addon roles in the EKS module, from one map (`for_each`)                 | A new addon with AWS rights = one new line (md 13.3 pattern)                                     | 13.3      |
+| The role via the addon's `pod_identity_association` block                | The addon and its association are created and deleted together                                   | 9.6       |
+| `resolve_conflicts_on_create/update = "OVERWRITE"`                       | If something with the same name already exists, the addon takes it over instead of failing       | –         |
+| Addon versions: `data "aws_eks_addon_version"` with `most_recent = true` | See below                                                                                        | –         |
+| Default `gp3` StorageClass **not here**                                  | It is a Kubernetes object, needs the `kubernetes` provider: `terraform/platform/` root (phase 5) | –         |
 
 **Addon versions, option A (chosen) vs B:**
 
@@ -854,7 +855,7 @@ keys(local.cluster_admins) = ["arn:aws:iam::<account>:user/<me>", "gha-apply"]  
 
 ### Why the plan role gets no cluster access (decided in phase 6)
 
-A `platform/` plan would need to read the cluster, but Helm stores its releases in **Secrets**, and
+A `terraform/platform/` plan would need to read the cluster, but Helm stores its releases in **Secrets**, and
 `AmazonEKSViewPolicy` (≈ `view`) cannot read Secrets (md 7.2). Secret read access for a role that runs PR code
 would expose the secrets. So for now: no cluster access for the plan role.
 
@@ -886,7 +887,7 @@ aws eks list-access-entries --cluster-name <cluster>
 ### The plan: everything that runs INSIDE the cluster, with its AWS rights
 
 ```text
-platform/  (aws + helm + kubernetes providers; state key: platform/terraform.tfstate)
+terraform/platform/  (aws + helm + kubernetes providers; state key in the bucket: platform/terraform.tfstate)
 │
 ├── modules/lb-controller ── RBAC (chart) + IAM role (Pod Identity, customer managed policy from the official JSON)
 │      watches Services / Ingresses / Gateway objects → creates NLB / ALB in AWS (tag-scoped, md 4.5)
@@ -905,7 +906,7 @@ platform/  (aws + helm + kubernetes providers; state key: platform/terraform.tfs
 ```
 
 **Limit:** this root can only be checked with `terraform validate` (and the charts with `helm lint` / `helm template`)
-until `infra/` is applied. The `helm` and `kubernetes` providers connect to the cluster during `plan`, and
+until `terraform/infra/` is applied. The `helm` and `kubernetes` providers connect to the cluster during `plan`, and
 `data "aws_eks_cluster"` fails if the cluster does not exist. That is exactly why there are two roots.
 Order at the end: `bootstrap` → `infra` apply → `platform` plan + apply.
 
@@ -921,7 +922,7 @@ Order at the end: `bootstrap` → `infra` apply → `platform` plan + apply.
 - **Module-level `count`:** without it every resource would need its own `count` and every reference a `[0]`.
   With it: `module.karpenter[0].<output>`.
 - **A chart lives next to the code that installs it:** `modules/karpenter/charts/karpenter-nodes` (the module
-  installs it, so the module stays self-contained), `platform/charts/platform-gateway` (the root `gateway.tf` installs it).
+  installs it, so the module stays self-contained), `terraform/platform/charts/platform-gateway` (the root `gateway.tf` installs it).
 - _Alternative:_ md 13.2 shows flat files for the whole platform root (a simpler sketch). Modules are better here
   because of the Karpenter switch and to keep each component in one place.
 
@@ -943,7 +944,7 @@ exec = {
 - kubernetes provider **3.x**: always the `_v1` resources (e.g. `kubernetes_storage_class_v1`); the old unversioned
   names are the kind of thing a major version removes.
 - `cluster_name` is a **variable** (from `infra: terraform output -raw cluster_name`), not a copied formula,
-  so a naming change in `infra/` cannot silently break the link.
+  so a naming change in `terraform/infra/` cannot silently break the link.
 
 ### AWS Load Balancer Controller
 
@@ -1173,3 +1174,92 @@ touch modules/karpenter/{versions,variables,node,interruption,controller,helm,ou
 # Did a formatter break a Helm template?
 grep -n '{ {' charts/*/templates/*.yaml modules/*/charts/*/templates/*.yaml
 ```
+
+---
+
+## Restructure: every Terraform root under `terraform/`
+
+### What changed and why
+
+```text
+before                             after
+─────────────────────────────      ─────────────────────────────
+infra/                             terraform/
+├── bootstrap/   (a root!)         ├── bootstrap/        root
+├── modules/                       ├── infra/            root
+└── *.tf                           │   └── modules/      network, eks, ecr, github-oidc
+platform/                          └── platform/         root
+├── modules/                           ├── modules/      lb-controller, karpenter
+├── charts/                            └── charts/       platform-gateway
+└── *.tf                           apps/  k8s/  docs/  .github/
+apps/  k8s/  docs/  .github/
+```
+
+- **The bootstrap was in the wrong place.** `infra/bootstrap/` looked like a part of `infra/`, but it is a fully
+  independent root with its own (local) state, and the base of BOTH other roots. Siblings, not parent and child.
+- **A cleaner repo root.** In a monorepo with `apps/`, `k8s/`, `docs/` and `.github/`, one `terraform/` folder shows at
+  a glance: "the infrastructure code is here, everything else is something else".
+- **Modules stay under their own root** (`terraform/infra/modules`, `terraform/platform/modules`).
+  _Alternative:_ one shared `terraform/modules/`. That is worth it when several roots call the same module;
+  each of my modules is used by exactly one root.
+- **Done before the first apply on purpose:** no remote state yet and no CI workflows. Later, with a live state and
+  pipelines, a move like this costs much more.
+- **The backend `key`s did NOT change** (`infra/terraform.tfstate`, `platform/terraform.tfstate`): they are paths
+  **inside the state bucket**, not folders in the repo.
+- Commands in the older sections of these notes are relative to the root folder they were run in
+  (e.g. `charts/...` in phase 5 means `terraform/platform/charts/...`).
+
+### How the move was done (and the traps)
+
+```bash
+mkdir terraform
+mv infra/bootstrap terraform/bootstrap      # first: it was inside infra/
+mv infra terraform/infra
+mv platform terraform/platform
+```
+
+- **`mv`, not `git mv`:** `git mv` only moves files that Git tracks. The git-ignored files (`terraform.tfvars`,
+  `backend.hcl`, `backend_override.tf`, `.terraform/`) would have stayed in the old folders.
+- **Path fixes in comments, with a safe pattern:**
+
+  ```bash
+  find terraform -type f \( -name '*.tf' -o -name '*.example' -o -name '*.yaml' \) -not -path '*/.terraform/*' -print0 \
+    | xargs -0 perl -pi -e 's#(?<![\w./"-])infra/bootstrap#terraform/bootstrap#g; s#(?<![\w./"-])infra/#terraform/infra/#g; s#(?<![\w./"-])platform/#terraform/platform/#g'
+  ```
+
+  The lookbehind `(?<![\w./"-])` replaces a path only if no letter, dot, slash, quote or hyphen stands before it.
+  It protected the backend keys (`"infra/terraform.tfstate"`) and the relative module sources (`./modules/...`).
+
+- **`git diff` showed nothing after the move:** Git saw the old files as deleted and the new ones as untracked,
+  and `git diff` only compares tracked files. After `git add -A`, the renames become visible:
+
+  ```bash
+  git diff --cached -M --stat                       # -M: detect renames (similar content = same file)
+  git diff --cached -M | grep -E '^[-+][^-+]'       # only the real line changes
+  ```
+
+- **Rename detection is a guess by content:** the commit listed `infra/.terraform.lock.hcl → terraform/bootstrap/...`
+  and `infra/bootstrap/.terraform.lock.hcl → terraform/infra/...`. The two lock files were identical, so Git paired
+  them "wrong". Harmless: the files themselves are in the right place.
+- **Check every root after the move**, in a subshell so `cd` does not leak into the next round:
+
+  ```bash
+  for d in bootstrap infra platform; do
+    echo "== terraform/$d"
+    (cd terraform/$d && terraform init -input=false > /dev/null && terraform validate)
+  done
+  ```
+
+### `terraform/platform/charts/` vs `k8s/` vs `apps/`
+
+|                 | Platform charts (`terraform/platform/charts`, `.../modules/*/charts`) | `k8s/`                                                                  | `apps/`                               |
+| --------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------- |
+| Content         | **platform** objects: NodePool, EC2NodeClass, GatewayClass, Gateway   | **the app's** Kubernetes objects: Deployment, Service, HTTPRoute, PVC … | the app's source code and Dockerfiles |
+| Installed by    | **Terraform** (`helm_release`)                                        | the app's CI/CD (project repo)                                          | built by the app's CI                 |
+| Owner (md 13.6) | the platform team                                                     | the developers                                                          | the developers                        |
+| In the template | ready                                                                 | only `.gitkeep`                                                         | only `.gitkeep`                       |
+
+The template prepares **no specific stack**: the first project (and its stack) is decided after the template is
+finished. `k8s/` and `apps/` are empty placeholders, so a new repo shows from day one where its own code goes.
+A **PVC** (PersistentVolumeClaim) is how a pod asks for persistent storage; without a `storageClassName` it gets the
+default `gp3` StorageClass of the platform.
