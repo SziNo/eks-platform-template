@@ -5,3 +5,8 @@ project_name = "my-project"
 region       = "eu-west-1"
 # infra/: terraform output -raw cluster_name
 cluster_name = "my-project-eks"
+
+# ---------- AWS Load Balancer Controller ----------
+# helm repo add eks https://aws.github.io/eks-charts && helm search repo eks/aws-load-balancer-controller
+# When you change it, download modules/lb-controller/iam_policy.json for the matching APP version too.
+lb_controller_chart_version = "3.7.1"

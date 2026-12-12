@@ -24,3 +24,9 @@ variable "cluster_name" {
   description = "Name of the EKS cluster created by infra/ (infra: terraform output -raw cluster_name)."
   type        = string
 }
+
+# ---------- AWS Load Balancer Controller ----------
+variable "lb_controller_chart_version" {
+  description = "aws-load-balancer-controller chart version (helm search repo eks/aws-load-balancer-controller). modules/lb-controller/iam_policy.json must match its APP version."
+  type        = string
+}
