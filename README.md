@@ -18,7 +18,7 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 
 ```text
 infra/bootstrap/   S3 bucket for the Terraform remote state
-infra/             VPC, EKS cluster, node groups, IAM, access entries, ECR
+infra/             VPC, EKS cluster, node groups, IAM, access entries, ECR, GitHub OIDC roles
 platform/          In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API
 apps/              Empty in the template: your application goes here
 k8s/               Empty in the template: your application's Kubernetes manifests
@@ -36,7 +36,18 @@ docs/              Learning notes: the "why" behind the design
    gh repo create <owner>/<new-repo> --public --template SziNo/eks-platform-template --clone
    ```
 
-2. Set your own values in `*.tfvars` files (project name, region, GitHub repo name). See the `*.tfvars.example` files.
+2. Set your own values. Copy every `*.example` file to its real name (`terraform.tfvars`, `backend.hcl`)
+   and fill it in. The real files are git-ignored. The values that are different in every new repo:
+
+   | Value                          | Where                                         | Note                                                                                                       |
+   | ------------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+   | `project_name`                 | `infra/bootstrap/` and `infra/` tfvars        | must be the same in both                                                                                   |
+   | `public_access_cidrs`          | `infra/terraform.tfvars`                      | your IP as `/32`: `curl -s https://checkip.amazonaws.com`                                                  |
+   | `cluster_admin_principal_arns` | `infra/terraform.tfvars`                      | your IAM identity: `aws sts get-caller-identity --query Arn --output text`                                 |
+   | `github_repo`                  | `infra/terraform.tfvars`                      | the **new** repo (`owner/repo`): the CI roles trust only this repo                                         |
+   | `create_github_oidc_provider`  | `infra/terraform.tfvars`                      | only one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers` (exists → `false`) |
+   | `state_bucket_name`            | `infra/terraform.tfvars`, `infra/backend.hcl` | output of `infra/bootstrap`                                                                                |
+   | `ecr_repositories`             | `infra/terraform.tfvars`                      | one repository per container image of your app                                                             |
 
 3. Apply the repository settings. **Settings are not copied from a template**, so run these for every new repo:
 
@@ -98,7 +109,8 @@ docs/              Learning notes: the "why" behind the design
 
 This repository is public by design. No secrets, state files or real variable values are committed:
 Terraform state lives in S3, real values come from git-ignored `*.tfvars` files, and CI uses short-lived
-credentials through OIDC.
+credentials through OIDC. The CI roles trust only this repository, and each one only in its own situation
+(pull request: read-only plan; `production` environment: apply; `main`: image push).
 
 ## Learning notes
 

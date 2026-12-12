@@ -18,3 +18,9 @@ output "ecr_repository_urls" {
   description = "ECR repository URLs by name (CI pushes images here, tagged with the commit SHA)."
   value       = module.ecr.repository_urls
 }
+
+# Phase 6: these go into GitHub repository variables, used as role-to-assume in the workflows
+output "ci_role_arns" {
+  description = "GitHub Actions role ARNs: plan (pull requests), apply (production environment), ecr-push (main)."
+  value       = module.github_oidc.role_arns
+}

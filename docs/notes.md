@@ -705,3 +705,176 @@ kubectl exec -n kube-system <aws-node-pod> -c aws-node -- env | grep AWS_CONTAIN
 
 **Bash pitfall:** never type a placeholder like `<the version>` into a command: `<` is input redirection
 ("read from the file called `the`"). Use a variable instead.
+
+---
+
+## Phase 4: ECR and GitHub OIDC
+
+### The plan: an external system gets AWS access without stored keys (md 10)
+
+```text
+GitHub Actions workflow  (permissions: id-token: write)
+   │ 1. gets an OIDC token from GitHub
+   │    sub = "repo:<owner>/<repo>:pull_request" | ":environment:production" | ":ref:refs/heads/main"
+   │    aud = "sts.amazonaws.com"
+   ▼
+AWS STS  AssumeRoleWithWebIdentity
+   │ 2. is the token genuine?            → IAM OIDC provider (token.actions.githubusercontent.com)
+   │ 3. trust policy: do sub and aud match? → only THIS repo, only THIS situation
+   ▼
+temporary credentials (about 1 hour) for ONE role
+   ├──► AWS API (Terraform, ECR push)   the role's IAM policies
+   └──► EKS API (kubectl / helm)        access entry for the role (md 7)
+```
+
+### Three CI roles, three situations (md 10.2)
+
+| Role                     | When                                   | `sub` in the trust policy            | AWS permissions                                       | Cluster                     |
+| ------------------------ | -------------------------------------- | ------------------------------------ | ----------------------------------------------------- | --------------------------- |
+| `<project>-gha-plan`     | `terraform plan` on pull requests      | `repo:<repo>:pull_request`           | `ReadOnlyAccess` + inline: write `*.tflock`           | none                        |
+| `<project>-gha-apply`    | `terraform apply`, only after approval | `repo:<repo>:environment:production` | `AdministratorAccess`                                 | access entry + ClusterAdmin |
+| `<project>-gha-ecr-push` | build and push images from `main`      | `repo:<repo>:ref:refs/heads/main`    | inline: push only, only to the project's repositories | none                        |
+
+- **`sub` with a GitHub environment:** if a job uses `environment: production`, the token's `sub` is
+  `repo:<repo>:environment:production`, **not** the branch. Required reviewers can be set on an environment (phase 6),
+  so the apply role trusts the environment: an apply can only run after someone approves it.
+- **Why apply is admin:** Terraform creates IAM roles, VPCs, EKS…; an exact least-privilege policy for that is very hard
+  to write and maintain (md 10.2: "the infra repo: often admin"). The protection is in the **trust policy**:
+  only this repo, only the `production` environment, only after approval. A stronger option for later:
+  a **permission boundary** on the role (md 4.3).
+- **Why a separate read-only plan role:** anyone with write access can open a PR, and a PR can change the workflow file
+  too. With admin rights a malicious PR could do anything in AWS; with read-only rights the worst case is reading.
+  Trade-off: `ReadOnlyAccess` can read everything in the account (e.g. any S3 object); in production I would narrow it.
+- **The plan role still writes:** `use_lockfile` (phase 1) makes `terraform plan` create a `.tflock` object,
+  so it gets a narrow inline policy for `*.tflock` only, not for the state itself.
+- **Both conditions are required (md 4.5):** without `aud`, a token meant for another service would work;
+  without `sub`, **any repo on GitHub** could assume the role.
+- **A fork cannot use the roles:** a workflow in `hacker/eks-platform-template` gets `sub = repo:hacker/...`,
+  which does not match `StringEquals`. (Fork PR workflows also cannot request an OIDC token by default.)
+
+### Trust document vs permission document
+
+Both are made by `data "aws_iam_policy_document"`, but they answer different questions:
+
+|              | Trust document (`ci_trust`)              | Permission document (`ecr_push`)                   |
+| ------------ | ---------------------------------------- | -------------------------------------------------- |
+| Question     | **WHO** can assume the role?             | **WHAT** can it do, and **ON WHAT**?               |
+| Goes into    | `aws_iam_role.assume_role_policy`        | `aws_iam_role_policy` (inline) or `aws_iam_policy` |
+| `principals` | **yes** (Federated: the GitHub provider) | **no**: the principal is whoever it is attached to |
+| `actions`    | only `sts:AssumeRoleWithWebIdentity`     | `ecr:PutImage`, …                                  |
+| `resources`  | none (the role itself is the resource)   | the repository ARNs                                |
+| `condition`  | `:aud` and `:sub`                        | none here                                          |
+
+### Attachment vs inline policy: similar names, different meaning
+
+|                       | `aws_iam_role_policy_attachment`                       | `aws_iam_role_policy`                               |
+| --------------------- | ------------------------------------------------------ | --------------------------------------------------- |
+| What it is            | **Attaches** an existing, standalone policy            | **Is** the policy content, inside the role (inline) |
+| Input                 | only a `policy_arn`                                    | a `policy` JSON                                     |
+| The policy has an ARN | yes (AWS or customer managed)                          | no                                                  |
+| Here                  | `ReadOnlyAccess`, `AdministratorAccess`, node policies | `*.tflock` write, ECR push                          |
+
+Inline fits the two narrow rights: each belongs to one role, is cut to this project, and is not reused (md 4.3).
+
+### ECR decisions
+
+| Setting                | Value                                                         | Why                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Name                   | `<project>/<repository>`                                      | The project name groups the repositories                                                                                             |
+| `image_tag_mutability` | `IMMUTABLE`                                                   | A pushed tag can never be overwritten: what was deployed is traceable to the commit. CI tags with the **commit SHA**, never `latest` |
+| `scan_on_push`         | `true`                                                        | Basic vulnerability scan on every push, free                                                                                         |
+| Encryption             | `AES256`                                                      | Free; KMS would cost money                                                                                                           |
+| Lifecycle policy       | untagged after 7 days, at most 30 images                      | ECR storage costs money and never cleans itself. The `tagStatus = "any"` rule must have the lowest priority (highest number)         |
+| `force_delete`         | `false` in the example (production), `true` in my test tfvars | `false`: destroy fails while images exist, images are never lost by accident. `true`: the 1-hour test env must be fully destroyable  |
+| Repository policy      | none                                                          | The nodes pull with the node role (`ecr_pull`) in the **same** account. Only another account would need one (md 4.3, 14.1)           |
+
+The lifecycle policy is written with `jsonencode()` (HCL → JSON, no hand-written JSON string).
+`data "aws_iam_policy_document"` is for IAM policies only; an ECR lifecycle policy is a different format.
+
+### The OIDC provider already existed: `count` + `one()`
+
+There is only **one** GitHub OIDC provider per account, and mine already existed (from an earlier project):
+
+```hcl
+resource "aws_iam_openid_connect_provider" "github" {
+  count = var.create_oidc_provider ? 1 : 0      # exists or not: count, not for_each
+  # ...
+}
+data "aws_iam_openid_connect_provider" "github" {
+  count = var.create_oidc_provider ? 0 : 1      # the mirror image
+  url   = "https://token.actions.githubusercontent.com"
+}
+locals {
+  # [*] = splat: list of ARNs (0 or 1 element); one() = its only element (null if empty)
+  oidc_provider_arn = var.create_oidc_provider ? one(aws_iam_openid_connect_provider.github[*].arn) : one(data.aws_iam_openid_connect_provider.github[*].arn)
+}
+```
+
+- A looked-up provider is **not in my state**: my `destroy` does not delete it (good).
+- But if the project that owns it destroys it, my CI roles stop working.
+- No `thumbprint_list` needed anymore: AWS trusts GitHub's certificate authority directly.
+
+### The caller vs the user of a permission (md 4.6)
+
+`eks:CreatePodIdentityAssociation` and `iam:PassRole` are needed by **whoever calls the API** and assigns a role
+(now: Terraform with my IAM user; later: the CI apply role), **not** by whoever uses the role afterwards
+(the pod, the EC2 instance). That is why they do not appear in my code: the code **uses** these permissions,
+it does not **grant** them. They would appear in a policy for a narrower identity, e.g. a developer role that may
+pass only `team-a-*` roles, only to `pods.eks.amazonaws.com` (`iam:PassedToService` condition, md 4.6).
+`iam:PassRole` comes into the code in phase 5: the Karpenter controller passes the node role to new EC2 instances.
+
+### `for_each` keys must be known at plan time, values may be unknown
+
+The CI apply role also needs cluster admin, but its ARN is `known after apply` until the first apply.
+
+```hcl
+# WRONG: in a set the element is also the key, and one element is unknown
+for_each = setunion(var.cluster_admin_principal_arns, [module.github_oidc.role_arns["apply"]])
+# Error: Invalid for_each argument ... cannot determine the full set of keys
+
+# RIGHT: a map with static keys; only the VALUE is unknown
+cluster_admins = merge(
+  { for arn in var.cluster_admin_principal_arns : arn => arn },   # people: key = the ARN (known)
+  { gha-apply = module.github_oidc.role_arns["apply"] },          # CI: fixed key, unknown value
+)
+```
+
+```text
+local.cluster_admins (terraform console):
+{
+  "arn:aws:iam::<account>:user/<me>" = "arn:aws:iam::<account>:user/<me>"
+  "gha-apply"                        = (known after apply)
+}
+keys(local.cluster_admins) = ["arn:aws:iam::<account>:user/<me>", "gha-apply"]   ← both known: enough for for_each
+```
+
+- The error message itself suggests the fix: _"use a map value where the keys are defined statically"_.
+- `principal_arn = each.value`: now the key (`gha-apply`) and the value (the ARN) are **different**, so the value is right.
+- My own entry keeps its address (the ARN is still its key), so an existing cluster would not re-create it.
+
+### Why the plan role gets no cluster access (decided in phase 6)
+
+A `platform/` plan would need to read the cluster, but Helm stores its releases in **Secrets**, and
+`AmazonEKSViewPolicy` (≈ `view`) cannot read Secrets (md 7.2). Secret read access for a role that runs PR code
+would expose the secrets. So for now: no cluster access for the plan role.
+
+### Useful commands (phase 4)
+
+```bash
+# Is there already a GitHub OIDC provider in this account? (only one allowed)
+aws iam list-open-id-connect-providers
+
+# The three sub conditions in the plan
+terraform plan -no-color | grep -E 'token.actions.githubusercontent.com:sub' -A3
+
+# Look at a local value / its keys without AWS (unknown values show as "known after apply")
+terraform console
+#   local.cluster_admins
+#   keys(local.cluster_admins)
+
+# After apply: the CI role ARNs for the GitHub repository variables (phase 6)
+terraform output ci_role_arns
+
+# After apply: is the CI apply role in the cluster?
+aws eks list-access-entries --cluster-name <cluster>
+```
