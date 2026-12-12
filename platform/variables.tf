@@ -53,3 +53,9 @@ variable "karpenter_node_pool" {
     memory_limit_gi     = number
   })
 }
+
+# ---------- Gateway API (Envoy Gateway) ----------
+variable "envoy_gateway_chart_version" {
+  description = "Envoy Gateway chart version, WITH the v (gh release view --repo envoyproxy/gateway), e.g. v1.10.1."
+  type        = string
+}

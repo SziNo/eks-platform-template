@@ -27,3 +27,7 @@ karpenter_node_pool = {
   cpu_limit           = 16                      # max vCPUs of ALL Karpenter nodes together (cost ceiling)
   memory_limit_gi     = 64                      # max memory of ALL Karpenter nodes together
 }
+
+# ---------- Gateway API (Envoy Gateway) ----------
+# gh release view --repo envoyproxy/gateway --json tagName --jq .tagName   (WITH the v)
+envoy_gateway_chart_version = "v1.10.1"
