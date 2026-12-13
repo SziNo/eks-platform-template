@@ -1,0 +1,104 @@
+# Build a container image from apps/<app>/Dockerfile and push it to ECR as <project>/<app>:<git sha>.
+# A REUSABLE workflow: a project adds a small caller workflow per app (example in the README), or runs it
+# by hand (Actions tab or `gh workflow run ecr-push.yml -f app=<app>`), always from main.
+#
+# The gha-ecr-push role trusts only sub = repo:<owner>/<repo>:ref:refs/heads/main (md 10.2):
+#   - no `environment:` here (it would change the sub to ...:environment:<name>)
+#   - a manual run from another branch gets sub = ...:ref:refs/heads/<branch> and is refused by AWS
+name: ecr-push
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: "Folder name under apps/ (also the ECR repository name after <project>/)"
+        type: string
+        required: true
+    secrets:
+      AWS_ROLE_ECR_PUSH_ARN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Folder name under apps/ (also the ECR repository name after <project>/)"
+        type: string
+        required: true
+
+permissions: {}
+
+# The same image of the same commit only once at a time (a second run waits, then finds the tag and stops)
+concurrency:
+  group: ecr-push-${{ inputs.app }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  ecr-push:
+    name: ecr-push
+    if: vars.CI_AWS_ENABLED == 'true' # off until the CI roles exist (first apply is local)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # the OIDC token for AWS: sub = repo:<owner>/<repo>:ref:refs/heads/main
+    steps:
+      # The input goes into paths and commands: allow only a safe folder name (no ../, no spaces, no $( ))
+      - name: Check the app name
+        env:
+          APP: ${{ inputs.app }} # through env, never ${{ }} inside run: (template injection)
+        run: |
+          if ! [[ "$APP" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+            echo "::error::app must be lowercase letters, digits and hyphens (got: $APP)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the Dockerfile
+        env:
+          APP: ${{ inputs.app }}
+        run: |
+          if [ ! -f "apps/$APP/Dockerfile" ]; then
+            echo "::error::apps/$APP/Dockerfile not found"
+            exit 1
+          fi
+
+      # Repository secret, not environment secret: an environment would change the OIDC sub (see top).
+      # The ARN is configuration, not a credential; the access is limited by the role's trust and policy.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ECR_PUSH_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-ecr-push-${{ github.run_id }} # shows up in CloudTrail
+          mask-aws-account-id: true
+
+      # Tag = the git commit SHA: the ECR repositories are IMMUTABLE, and the SHA always points back to the code.
+      # If the tag already exists (a re-run of the same commit), nothing is built: the image is already there.
+      - name: Build and push
+        env:
+          APP: ${{ inputs.app }}
+          PROJECT: ${{ vars.PROJECT_NAME }} # the ECR repository is <project_name>/<app> (terraform/infra ecr module)
+          REGION: ${{ vars.AWS_REGION }}
+          SHA: ${{ github.sha }}
+        run: |
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          echo "::add-mask::$account_id"
+
+          registry="$account_id.dkr.ecr.$REGION.amazonaws.com"
+          image="$registry/$PROJECT/$APP:$SHA"
+
+          # docker login with a 12-hour ECR token (ecr:GetAuthorizationToken)
+          aws ecr get-login-password --region "$REGION" \
+            | docker login --username AWS --password-stdin "$registry"
+
+          # Reads only the manifest (ecr:BatchGetImage, the role has it)
+          if docker manifest inspect "$image" > /dev/null 2>&1; then
+            echo "Image $PROJECT/$APP:$SHA already exists: nothing to do"
+            exit 0
+          fi
+
+          docker build --pull --tag "$image" "apps/$APP" # --pull: always the newest base image
+          docker push "$image"
+
+          echo "### Pushed \`$PROJECT/$APP:$SHA\`" >> "$GITHUB_STEP_SUMMARY"
