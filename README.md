@@ -71,47 +71,24 @@ this is where the new parts usually go:
    | `ecr_repositories`             | `terraform/infra/terraform.tfvars`                                                                  | one repository per container image of your app                                                             |
    | `cluster_name`                 | `terraform/platform/terraform.tfvars`                                                               | output of `terraform/infra`: `terraform output -raw cluster_name`                                          |
 
-3. Apply the repository settings. **Settings are not copied from a template**, so run these for every new repo:
+3. Apply the repository settings. **Settings are not copied from a template**, so run this once in every new repo
+   (it is idempotent: safe to run again any time):
 
    ```bash
-   REPO=<owner>/<new-repo>
-
-   # Secret scanning + push protection (blocks pushes that contain secrets)
-   gh api -X PATCH "repos/$REPO" \
-     -f 'security_and_analysis[secret_scanning][status]=enabled' \
-     -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'
-
-   # Dependabot alerts and security updates
-   gh api -X PUT "repos/$REPO/vulnerability-alerts"
-   gh api -X PUT "repos/$REPO/automated-security-fixes"
-
-   # GITHUB_TOKEN is read-only by default
-   gh api -X PUT "repos/$REPO/actions/permissions/workflow" \
-     -f default_workflow_permissions=read \
-     -F can_approve_pull_request_reviews=false
-
-   # Ruleset on the default branch: no deletion, no force push (run only once per repo)
-   gh api -X POST "repos/$REPO/rulesets" --input - <<'EOF'
-   {
-     "name": "protect-main",
-     "target": "branch",
-     "enforcement": "active",
-     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
-     "rules": [ { "type": "deletion" }, { "type": "non_fast_forward" } ]
-   }
-   EOF
+   ./scripts/github-setup.sh                  # the repo of the current folder (or: ./scripts/github-setup.sh <owner>/<repo>)
    ```
 
-   In the browser: **Settings → Actions → General → Approval for running fork pull request workflows
-   from contributors → Require approval for all external contributors.**
+   | What                     | Setting                                                                                                                                                                            |
+   | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Security                 | secret scanning + push protection, Dependabot alerts + security updates                                                                                                            |
+   | Actions                  | `GITHUB_TOKEN` read-only by default; fork pull requests need approval                                                                                                              |
+   | Ruleset `protect-main`   | no deletion, no force push, pull request required (squash merge), required checks: `terraform-checks`, `helm-charts`, `workflow-lint`, `terraform-plan`, branch must be up to date |
+   | Environment `production` | you as required reviewer, no admin bypass, only `main` may deploy                                                                                                                  |
+   | Variables                | `AWS_REGION`, `PROJECT_NAME` (from `terraform/infra/terraform.tfvars`)                                                                                                             |
 
-4. Check the settings:
-
-   ```bash
-   gh api "repos/$REPO" --jq '.security_and_analysis'
-   gh api "repos/$REPO/actions/permissions/workflow"
-   gh api "repos/$REPO/rulesets" --jq '.[] | {name, enforcement}'
-   ```
+   The script prints the result at the end. If the fork approval cannot be set through the API, it says so:
+   then set it in the browser (Settings → Actions → General → Approval for running fork pull request workflows
+   from contributors → Require approval for all external contributors).
 
 ## Roadmap
 
