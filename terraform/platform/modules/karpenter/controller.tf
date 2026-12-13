@@ -376,56 +376,32 @@ data "aws_iam_policy_document" "resource_discovery" {
 }
 
 # ==========================================================================================
-# The six customer managed policies (md 4.3), the controller role and its Pod Identity association
+# The controller role: six customer managed policies (md 4.3) + Pod Identity association,
+# from the shared module (generic trust, role, policies, attachments, association)
 # ==========================================================================================
-locals {
-  # Policy name suffix => policy JSON (the same split as the official template)
-  controller_policies = {
-    node-lifecycle     = data.aws_iam_policy_document.node_lifecycle.json
-    iam-integration    = data.aws_iam_policy_document.iam_integration.json
-    eks-integration    = data.aws_iam_policy_document.eks_integration.json
-    interruption       = data.aws_iam_policy_document.interruption.json
-    zonal-shift        = data.aws_iam_policy_document.zonal_shift.json
-    resource-discovery = data.aws_iam_policy_document.resource_discovery.json
-  }
-}
+module "controller_role" {
+  source = "../../../modules/pod-identity-role" # terraform/modules/, shared by several roots
 
-resource "aws_iam_policy" "controller" {
-  for_each = local.controller_policies
+  name = "${var.cluster_name}-karpenter-controller"
 
-  name        = "${var.cluster_name}-karpenter-${each.key}" # e.g. szino-project-eks-karpenter-node-lifecycle
-  description = "Karpenter controller: ${each.key} (split like the official v1 CloudFormation template)"
-  policy      = each.value
-}
-
-# The same generic Pod Identity trust as everywhere (md 9.3)
-data "aws_iam_policy_document" "pod_identity_assume_role" {
-  statement {
-    actions = ["sts:AssumeRole", "sts:TagSession"]
-
-    principals {
-      type        = "Service"
-      identifiers = ["pods.eks.amazonaws.com"]
+  permissions = {
+    # Policy name suffix => policy JSON (the same split as the official template).
+    # Static keys: the JSON values contain ARNs, but for_each only needs the keys at plan time (md 15.2).
+    # The policy names become e.g. szino-project-eks-karpenter-controller-node-lifecycle
+    policies = {
+      node-lifecycle     = data.aws_iam_policy_document.node_lifecycle.json
+      iam-integration    = data.aws_iam_policy_document.iam_integration.json
+      eks-integration    = data.aws_iam_policy_document.eks_integration.json
+      interruption       = data.aws_iam_policy_document.interruption.json
+      zonal-shift        = data.aws_iam_policy_document.zonal_shift.json
+      resource-discovery = data.aws_iam_policy_document.resource_discovery.json
     }
   }
-}
 
-resource "aws_iam_role" "controller" {
-  name               = "${var.cluster_name}-karpenter-controller"
-  assume_role_policy = data.aws_iam_policy_document.pod_identity_assume_role.json
-}
-
-resource "aws_iam_role_policy_attachment" "controller" {
-  for_each = aws_iam_policy.controller # same keys as the policies
-
-  role       = aws_iam_role.controller.name
-  policy_arn = each.value.arn
-}
-
-# Bridge 4: the karpenter ServiceAccount in kube-system gets the controller role
-resource "aws_eks_pod_identity_association" "controller" {
-  cluster_name    = var.cluster_name
-  namespace       = "kube-system"
-  service_account = local.service_account
-  role_arn        = aws_iam_role.controller.arn
+  # Bridge 4 (md 9.3): the karpenter ServiceAccount in kube-system gets the controller role
+  association = {
+    cluster_name    = var.cluster_name
+    namespace       = "kube-system"
+    service_account = local.service_account
+  }
 }

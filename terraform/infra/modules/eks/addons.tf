@@ -52,10 +52,14 @@ resource "aws_eks_addon" "before_compute" {
     for_each = each.value.pod_role == null ? [] : [each.value.pod_role]
 
     content {
-      role_arn        = aws_iam_role.addon[pod_identity_association.value].arn
+      role_arn        = module.addon_role[pod_identity_association.value].role_arn
       service_account = local.addon_pod_roles[pod_identity_association.value].service_account # fixed by AWS
     }
   }
+
+  # The role's policy ATTACHMENTS must exist before the addon pods start (md 9.7): the role_arn
+  # reference above only waits for the role itself. Without the CNI policy no node becomes Ready.
+  depends_on = [module.addon_role]
 }
 
 # ---------- 3. After the node group ----------
@@ -73,11 +77,12 @@ resource "aws_eks_addon" "after_compute" {
     for_each = each.value.pod_role == null ? [] : [each.value.pod_role]
 
     content {
-      role_arn        = aws_iam_role.addon[pod_identity_association.value].arn
+      role_arn        = module.addon_role[pod_identity_association.value].role_arn
       service_account = local.addon_pod_roles[pod_identity_association.value].service_account
     }
   }
 
-  # These run as Deployments: they need nodes to be scheduled on
-  depends_on = [aws_eks_node_group.system]
+  # These run as Deployments: they need nodes to be scheduled on.
+  # module.addon_role: the role's policy attachments before the pods start (md 9.7), as above.
+  depends_on = [aws_eks_node_group.system, module.addon_role]
 }

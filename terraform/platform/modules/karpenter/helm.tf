@@ -35,11 +35,9 @@ resource "helm_release" "karpenter" {
     }
   })]
 
-  # The controller role and its association must exist before the pods start (md 9.7)
-  depends_on = [
-    aws_eks_pod_identity_association.controller,
-    aws_iam_role_policy_attachment.controller,
-  ]
+  # The controller role, its policies and its association must exist before the pods start (md 9.7).
+  # depends_on on a whole module: waits for every resource in it.
+  depends_on = [module.controller_role]
 }
 
 # ==========================================================================================

@@ -9,44 +9,29 @@ locals {
   service_account = "aws-load-balancer-controller" # set in the chart values below; must match the association
 }
 
-# ---------- AWS side: customer managed policy from the OFFICIAL JSON (md 4.3) ----------
-# Long, changes with every controller version: a standalone, versioned policy object.
+# ---------- AWS side: Pod Identity role with the OFFICIAL policy (md 4.3, 9.3) ----------
+# Trust, role, policy, attachment and association come from the shared module.
+# The policy is the official JSON, downloaded for the chart's app version (chart: var.chart_version).
 # It limits deletes with tags (md 4.5): the controller may only delete load balancers it created
-# (tag elbv2.k8s.aws/cluster). iam_policy.json is downloaded for the chart's app version.
-resource "aws_iam_policy" "this" {
-  name        = "${var.cluster_name}-aws-lbc"
-  description = "AWS Load Balancer Controller (official policy, matches chart ${var.chart_version})"
-  policy      = file("${path.module}/iam_policy.json") # path.module = the folder of THIS module
-}
+# (tag elbv2.k8s.aws/cluster).
+module "role" {
+  source = "../../../modules/pod-identity-role" # terraform/modules/, shared by several roots
 
-# The same generic Pod Identity trust as in terraform/infra/ (md 9.3): WHO gets the role is decided by the association
-data "aws_iam_policy_document" "pod_identity_assume_role" {
-  statement {
-    actions = ["sts:AssumeRole", "sts:TagSession"]
+  name = "${var.cluster_name}-aws-lbc"
 
-    principals {
-      type        = "Service"
-      identifiers = ["pods.eks.amazonaws.com"]
+  permissions = {
+    # customer managed: long and changes with every controller version (md 4.3)
+    policies = {
+      official = file("${path.module}/iam_policy.json") # path.module = the folder of THIS module
     }
   }
-}
 
-resource "aws_iam_role" "this" {
-  name               = "${var.cluster_name}-aws-lbc"
-  assume_role_policy = data.aws_iam_policy_document.pod_identity_assume_role.json
-}
-
-resource "aws_iam_role_policy_attachment" "this" {
-  role       = aws_iam_role.this.name
-  policy_arn = aws_iam_policy.this.arn # customer managed: its ARN has MY account ID, not "aws"
-}
-
-# Bridge 4 (md 9.3): this ServiceAccount in this namespace gets this role
-resource "aws_eks_pod_identity_association" "this" {
-  cluster_name    = var.cluster_name
-  namespace       = local.namespace
-  service_account = local.service_account
-  role_arn        = aws_iam_role.this.arn
+  # Bridge 4 (md 9.3): this ServiceAccount in this namespace gets this role
+  association = {
+    cluster_name    = var.cluster_name
+    namespace       = local.namespace
+    service_account = local.service_account
+  }
 }
 
 # ---------- Kubernetes side: the controller itself (Helm) ----------
@@ -80,10 +65,8 @@ resource "helm_release" "this" {
     }
   })]
 
-  # The association must exist BEFORE the pods start: credentials are set up when a pod is created (md 9.7).
-  # Otherwise the first pods would start without AWS credentials and need a restart.
-  depends_on = [
-    aws_eks_pod_identity_association.this,
-    aws_iam_role_policy_attachment.this,
-  ]
+  # The association and the policy attachment must exist BEFORE the pods start: credentials are
+  # set up when a pod is created (md 9.7). Otherwise the first pods start without AWS credentials.
+  # depends_on on a whole module: waits for every resource in it.
+  depends_on = [module.role]
 }

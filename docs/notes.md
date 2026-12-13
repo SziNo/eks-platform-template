@@ -1263,3 +1263,171 @@ The template prepares **no specific stack**: the first project (and its stack) i
 finished. `k8s/` and `apps/` are empty placeholders, so a new repo shows from day one where its own code goes.
 A **PVC** (PersistentVolumeClaim) is how a pod asks for persistent storage; without a `storageClassName` it gets the
 default `gp3` StorageClass of the platform.
+
+## Refactor: shared `pod-identity-role` module
+
+### The plan: one module for every Pod Identity role
+
+The same five parts were written three times: in the LB controller module, in the Karpenter module and for the
+EKS add-ons in `infra`. A fourth copy would have come with the first app.
+
+| Part                                                                           | LB controller     | Karpenter | EKS add-ons (infra)                                   |
+| ------------------------------------------------------------------------------ | ----------------- | --------- | ----------------------------------------------------- |
+| trust document (`pods.eks.amazonaws.com`, `sts:AssumeRole` + `sts:TagSession`) | ✓                 | ✓         | ✓                                                     |
+| IAM role                                                                       | ✓                 | ✓         | ✓ (`for_each` over the add-ons)                       |
+| customer managed policies                                                      | 1 (official JSON) | 6         | –                                                     |
+| AWS managed policies                                                           | –                 | –         | 1 per add-on                                          |
+| Pod Identity association                                                       | ✓                 | ✓         | – (the add-on's own `pod_identity_association` block) |
+
+After the refactor:
+
+```text
+terraform/modules/pod-identity-role/      trust + role + policies + attachments + association
+   ▲               ▲                 ▲
+   │               │                 └── infra/modules/eks/pod_identity.tf    module "addon_role" (for_each)
+   │               └──────────────────── platform/modules/karpenter/controller.tf  module "controller_role"
+   └──────────────────────────────────── platform/modules/lb-controller/main.tf    module "role"
+   (later: terraform/app/ for the pods of the project)
+```
+
+### Decisions
+
+| Decision                                                  | Chosen                                                                                               | Alternatives and why not                                                                                                                                                                                                           |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Extract a module at all?                                  | **Yes**: 3 uses now, a 4th with the apps (rule of three); it holds real knowledge (the trust policy) | Keep the copies: a change to the trust (e.g. an extra condition) would be needed in 3+ places                                                                                                                                      |
+| Own module or community module                            | **Own** (learning project)                                                                           | `terraform-aws-modules/eks-pod-identity` does the same; good sign that this is a real unit                                                                                                                                         |
+| Where                                                     | **`terraform/modules/`**: shared by two roots (infra, platform, later app)                           | Inside one root's `modules/`: the other root would reach into a sibling root's folder                                                                                                                                              |
+| Nesting                                                   | **One level**: root → component module → `pod-identity-role`                                         | Flat composition (root calls both and wires `role_arn`): HashiCorp's general advice, but a component would be split in two places, and Karpenter's policies are built inside its module. Deep nesting (3+ levels) is what to avoid |
+| One role per call                                         | **Yes**; the caller repeats with module-level `for_each` (add-ons)                                   | A `map(object)` of roles inside the module: two levels of keys, needs `flatten` for the attachments; more complex for the same result                                                                                              |
+| EKS add-ons too?                                          | **Yes**, with `association = null`                                                                   | Leave them out: then a 3rd trust copy stays. Two small inputs were enough to cover them                                                                                                                                            |
+| Empty placeholder modules (`security`, `iam`, `database`) | **No**: only working code in the template; README "Where to add things" instead                      | Empty modules are dead code, they promise something that does not exist and fix a split before we know the content                                                                                                                 |
+
+### The module's inputs
+
+| Input                             | Type                                                           | LB controller              | Karpenter | Add-on          | App (later)        |
+| --------------------------------- | -------------------------------------------------------------- | -------------------------- | --------- | --------------- | ------------------ |
+| `name`                            | `string` (1-64 chars)                                          | ✓                          | ✓         | ✓               | ✓                  |
+| `permissions.policies`            | `optional(map(string), {})`                                    | `{ official = file(...) }` | 6 entries | –               | what the app needs |
+| `permissions.managed_policy_arns` | `optional(set(string), [])`                                    | –                          | –         | AWS managed ARN | usually –          |
+| `association`                     | `object({cluster_name, namespace, service_account})` or `null` | object                     | object    | `null`          | object             |
+
+- **`association`: one nullable object instead of four inputs.** First idea: a `create_association` bool next to
+  `cluster_name`, `namespace`, `service_account`. These belong together, so they became one object: `null` means
+  "no association", and a half-filled association is a type error. Same idea as a `user` prop that is `null` when
+  nobody is logged in, instead of a separate `isLoggedIn` flag.
+- **`permissions`: one object, at least one of the two lists non-empty.** Both kinds can be needed together (an app
+  with its own S3 policy plus `CloudWatchAgentServerPolicy`), so the rule is "at least one" (a validation), not
+  "exactly one". Alternatives were a `precondition` on the role or a validation that refers to another variable
+  (Terraform 1.9+); one object keeps the rule in one place.
+- **`managed_policy_arns` is a `set`**: a policy can be attached once; duplicates disappear silently (harmless here),
+  and a set goes straight into `for_each`. The set's values are its keys, so removing one ARN does not shift others.
+  ARNs are static strings, known at plan time. The ARN of a policy created in the same apply would not be: that
+  is what `policies` is for.
+- **`policies` is a map**: `for_each` needs the keys at plan time; the JSON values (with ARNs) may be unknown.
+- **Two attachment resources** (`custom` over the created policies, `managed` over the set): merging them would put
+  unknown ARNs into `for_each` keys.
+- **Association with `count`, not `for_each`**: 0 or 1, decided by one condition; nothing can shift.
+- **Policy descriptions are generic** (`Pod Identity role <name>: <key>`): the LB controller lost "matches chart
+  x.y.z". A `map(object({json, description}))` would keep it, but every call would get longer.
+
+### The "no defaults" rule, made more precise
+
+> Root variables: no defaults (environment-specific values all come from tfvars). Module inputs: no defaults either,
+> except `optional()` object attributes whose default is the neutral "nothing extra" value (empty map or set).
+
+The rule exists so that environment-specific values never hide in code. "No extra permission" is not hidden
+configuration, it is the neutral value. Big community modules work the same way.
+
+### Which type for what
+
+Choose the type by what the data **is**; whether it can be used in `for_each` follows from that.
+
+| Question about the data                                                    | Type          | Example                                                              |
+| -------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------- |
+| One thing, with fixed named fields (types may differ)?                     | `object`      | `association`, `permissions`                                         |
+| Many things of the same kind, the caller decides how many and their names? | `map(...)`    | `policies` (name => JSON)                                            |
+| Many things, each a small record?                                          | `map(object)` | `addon_pod_roles` (name => { service_account, managed_policy_arns }) |
+| Many simple values, no names, no repeats?                                  | `set(string)` | `managed_policy_arns`                                                |
+
+An `object` is a record: you read its fields by name, you cannot `for_each` over it. A `map` is a collection.
+Do not make something a `map(object)` "in case I want to loop later": if more copies are needed, a
+module-level `for_each` on the caller side usually solves it without changing the variable.
+
+### Module names vs folder names
+
+```hcl
+module "role" {                                  # the CALLER names the call: module.role
+  source = "../../../modules/pod-identity-role"  # the folder: only the code
+}
+# module.role.role_arn = output "role_arn" of the call named "role"
+```
+
+Like `import Card from './fancy-card'`: the importer picks the name. The same folder can be called several times
+under different names. `terraform init` lists the calls: `- karpenter.controller_role in ../modules/pod-identity-role`
+(the path there is relative to the root, not to the calling module).
+
+### A hidden bug the refactor found
+
+The add-ons got their role with `role_arn = aws_iam_role.addon[...].arn`. That reference waits only for the
+**role**, not for the policy **attachment**. The VPC CNI could start before `AmazonEKS_CNI_Policy` was attached:
+pods without rights, nodes stuck `NotReady` until a restart (md 9.7). The LB controller and Karpenter already had
+a `depends_on` for this, the add-ons did not. Fix: `depends_on = [module.addon_role]` on both add-on groups.
+Seeing the three uses side by side made the missing protection visible.
+
+`depends_on` on a whole module waits for every resource in it. For a big module that means a slower apply and more
+`known after apply` values in the plan; here the module is small and every part is needed before the pods start.
+
+### Addresses and names changed (no state yet, so nothing to migrate)
+
+| Old                                                             | New                                                                              |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `module.lb_controller.aws_iam_role.this`                        | `module.lb_controller.module.role.aws_iam_role.this`                             |
+| `module.karpenter[0].aws_iam_policy.controller["interruption"]` | `module.karpenter[0].module.controller_role.aws_iam_policy.this["interruption"]` |
+| `module.eks.aws_iam_role.addon["vpc-cni"]`                      | `module.eks.module.addon_role["vpc-cni"].aws_iam_role.this`                      |
+
+Policy names: `<cluster>-aws-lbc` → `<cluster>-aws-lbc-official`, `<cluster>-karpenter-<key>` →
+`<cluster>-karpenter-controller-<key>`. Role names did not change.
+
+With a live state, Terraform would see the old addresses as "destroy" and the new ones as "create". A `moved`
+block only rewrites the address in the state:
+
+```hcl
+moved {
+  from = aws_iam_role.controller
+  to   = module.controller_role.aws_iam_role.this
+}
+```
+
+A **renamed** resource is still replaced (`moved` cannot help there). This is why the refactor was done now.
+
+Proof that nothing was lost or duplicated: the infra plan is still `56 to add`. The two add-on trust documents
+have the same data source `id`: their JSON is identical.
+
+### Project resources go to their own root
+
+README "Where to add things": the project's own resources (database, buckets, queues, app roles) go to a new root,
+e.g. `terraform/app/` with its own state key.
+
+| Option                  | Pros                                                                                                         | Cons                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| **Own root**            | platform roots untouched; the app part can be destroyed alone; an app error does not block the platform plan | one more root and state                                                   |
+| In `infra` / `platform` | fewer roots                                                                                                  | platform and project mixed; every app change runs the whole platform plan |
+
+### Useful commands (refactor)
+
+```bash
+# validate a module on its own (a module needs no lock file of its own: delete it afterwards)
+cd terraform/modules/pod-identity-role
+terraform init -backend=false && terraform validate && terraform fmt -check -diff
+rm -rf .terraform .terraform.lock.hcl
+cd -
+
+# after adding a new module call: init again (modules are installed at init)
+terraform init && terraform validate
+
+# no references left to the old addresses
+grep -rnE 'aws_iam_role\.addon|pod_identity_assume_role' terraform/infra/modules/eks/
+
+# the same number of resources as before, and the new addresses
+terraform plan -no-color | grep -E '^Plan:|module\.eks\.module\.addon_role'
+```

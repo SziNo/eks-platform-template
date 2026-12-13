@@ -1,6 +1,6 @@
 output "role_arn" {
   description = "IAM role of the controller (Pod Identity)."
-  value       = aws_iam_role.this.arn
+  value       = module.role.role_arn # an output of a child module: module.<name>.<output>
 }
 
 output "helm_release_name" {
