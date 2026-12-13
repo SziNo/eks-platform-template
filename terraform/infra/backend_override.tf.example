@@ -1,0 +1,15 @@
+# Local backend override: ONLY for working WITHOUT a remote state (no state bucket yet, or after teardown).
+#
+#   cp backend_override.tf.example backend_override.tf
+#   terraform init -reconfigure
+#   terraform plan            # validate and plan only
+#
+# NEVER apply in this mode: the real state lives in S3, a local apply would create everything a second
+# time next to it. Terraform loads *_override.tf files last and merges them over the `backend "s3"` block
+# of versions.tf. backend_override.tf itself is git-ignored (*_override.tf).
+#
+# The scripts handle it: scripts/apply-all.sh deletes backend_override.tf after the bootstrap (remote state
+# from then on), scripts/teardown.sh copies it back at the end (local mode again).
+terraform {
+  backend "local" {}
+}

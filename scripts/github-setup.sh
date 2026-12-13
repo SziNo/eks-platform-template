@@ -10,9 +10,9 @@
 #   ./scripts/github-setup.sh <owner>/<repo>  # another repo
 #
 # The CI secrets (role ARNs, tfvars, state bucket) come later, after the first infra apply:
-# scripts/github-ci-secrets.sh (notes phase 6).
+# scripts/github-ci-secrets.sh.
 # ==========================================================================================
-set -euo pipefail # stop at the first error, unset variable or failing pipe: never half-configured
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh" # log, warn, fail, require_*, tfvar; strict mode
 
 # ---------- Settings ----------
 RULESET_NAME="protect-main"
@@ -20,15 +20,9 @@ ENVIRONMENT="production"   # the gha-apply role trusts sub = repo:<owner>/<repo>
 ACTIONS_APP_ID=15368       # the GitHub Actions app: required checks must come from it (not from any status API call)
 REQUIRED_CHECKS=(terraform-checks helm-charts workflow-lint terraform-plan) # job names in terraform-pr.yml
 
-log()  { printf '\n==> %s\n' "$*"; }
-warn() { printf 'WARNING: %s\n' "$*" >&2; }
-fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-
 # ---------- Preconditions ----------
-for tool in gh jq git; do
-  command -v "$tool" > /dev/null || fail "$tool is not installed"
-done
-gh auth status > /dev/null 2>&1 || fail "gh is not logged in: run gh auth login"
+require_tools gh jq git
+require_gh
 
 REPO="${1:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
 [ "$(gh api "repos/$REPO" --jq .permissions.admin)" = "true" ] || fail "you need admin rights on $REPO"
@@ -118,13 +112,10 @@ fi
 
 # ---------- 5. Non-sensitive repository variables (from terraform/infra/terraform.tfvars) ----------
 log "Repository variables AWS_REGION and PROJECT_NAME"
-tfvars="$(git rev-parse --show-toplevel)/terraform/infra/terraform.tfvars"
-tfvar() { # the string value of a top-level variable, e.g. region = "eu-west-1" -> eu-west-1
-  sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/\1/p" "$tfvars" | head -n 1
-}
+tfvars="$TF_DIR/infra/terraform.tfvars"
 if [ -f "$tfvars" ]; then
-  region=$(tfvar region)
-  project=$(tfvar project_name)
+  region=$(tfvar "$tfvars" region)
+  project=$(tfvar "$tfvars" project_name)
   [ -n "$region" ] && [ -n "$project" ] || fail "region or project_name not found in $tfvars"
   gh variable set AWS_REGION --repo "$REPO" --body "$region"
   gh variable set PROJECT_NAME --repo "$REPO" --body "$project"
