@@ -4,7 +4,8 @@ A reusable, production-style **Amazon EKS platform** built with Terraform, desig
 Create a new repo from it, add your application, and deploy it to a ready platform.
 Built step by step as a learning and portfolio project, with a focus on **understanding AWS and Kubernetes permissions**.
 
-> **Status:** work in progress. See the roadmap below.
+> **Status:** the template code is complete (phases 0-6 and the lifecycle scripts); the first live run is next.
+> See the roadmap below.
 
 ## What the platform includes
 
@@ -25,16 +26,311 @@ terraform/
                    ServiceAccount), node-role (IAM role of a group of nodes)
 apps/              Empty in the template: your application goes here
 k8s/               Empty in the template: your application's Kubernetes manifests
-.github/workflows/ CI/CD pipelines
+.github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
+scripts/           The whole lifecycle: github-setup, apply-all, github-ci-secrets, smoke-test, teardown
 docs/              Learning notes: the "why" behind the design
 ```
 
 Three separate Terraform roots, applied in this order: `bootstrap` → `infra` → `platform` (destroyed in reverse).
 
-## Where to add things
+## Quick start
 
-The template contains only working code, no empty placeholder modules. When you build a project on it,
-this is where the new parts usually go:
+For someone who has done it before. Every step is explained below.
+
+```bash
+gh repo create <owner>/<new-repo> --public --template SziNo/eks-platform-template --clone && cd <new-repo>
+for root in bootstrap infra platform; do cp terraform/$root/terraform.tfvars.example terraform/$root/terraform.tfvars; done
+# fill in the three terraform.tfvars files (step 3)
+./scripts/github-setup.sh          # repository settings, once per repo
+./scripts/apply-all.sh             # build (asks before every apply; answer "y" to connect GitHub Actions)
+./scripts/smoke-test.sh            # check
+./scripts/teardown.sh              # destroy everything
+```
+
+## Step by step, on your own AWS account
+
+### 0. What you need
+
+**An AWS account and an identity with admin rights.** The scripts create IAM roles, a VPC, an EKS cluster and an
+OIDC trust for GitHub, so the identity needs `AdministratorAccess` (or an equally wide SSO permission set). Do not
+use the root user: create an IAM user with MFA, or use IAM Identity Center (SSO).
+
+**Cost.** While it runs, the environment is billed by the hour: 3 NAT gateways, the EKS control plane, 2 system
+nodes, a Network Load Balancer, Karpenter nodes when used, a little CloudWatch and S3. Check the
+[AWS Pricing Calculator](https://calculator.aws/) for your region, and always finish with `./scripts/teardown.sh`.
+A short test (build, check, destroy) fits in about an hour.
+
+**Service quotas** (new or small accounts can have lower limits). The defaults are usually enough; check them once:
+
+```bash
+# Elastic IPs per region: one per NAT gateway (3 with az_count = 3)
+aws service-quotas get-service-quota --service-code ec2 --quota-code L-0263D0A3 --query Quota.Value
+# vCPUs of running on-demand standard instances (system nodes + Karpenter on-demand)
+aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value
+# vCPUs of spot instances (Karpenter spot)
+aws service-quotas get-service-quota --service-code ec2 --quota-code L-34B43A08 --query Quota.Value
+```
+
+**A GitHub account** (the repo is created there; the CI is GitHub Actions).
+
+**Tools** on your machine (Linux, macOS or WSL):
+
+| Tool                                     | Version                                          | Install                                                                                                | Check                      |
+| ---------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | -------------------------- |
+| Terraform                                | 1.16.x (the CI uses 1.16.4)                      | [developer.hashicorp.com/terraform/install](https://developer.hashicorp.com/terraform/install)         | `terraform version`        |
+| AWS CLI                                  | v2                                               | [AWS CLI install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | `aws --version`            |
+| kubectl                                  | within one minor version of `kubernetes_version` | [kubernetes.io/docs/tasks/tools](https://kubernetes.io/docs/tasks/tools/)                              | `kubectl version --client` |
+| Helm                                     | 3.x (the CI uses 3.22.1)                         | [helm.sh/docs/intro/install](https://helm.sh/docs/intro/install/)                                      | `helm version`             |
+| GitHub CLI                               | 2.x                                              | [cli.github.com](https://cli.github.com/)                                                              | `gh --version`             |
+| jq, curl, git                            | any recent                                       | Ubuntu / WSL: `sudo apt install -y jq curl git`                                                        | `jq --version`             |
+| optional: actionlint, zizmor, shellcheck |                                                  | see [docs/notes.md](docs/notes.md), phase 6                                                            | the same linters as in CI  |
+
+### 1. Log in
+
+```bash
+# AWS: an IAM user with access keys ...
+aws configure                       # region: the one you will use, e.g. eu-west-1
+# ... or IAM Identity Center (SSO)
+aws configure sso && aws sso login --profile <profile> && export AWS_PROFILE=<profile>
+
+aws sts get-caller-identity         # who you are: this ARN goes into cluster_admin_principal_arns (step 3)
+
+# GitHub
+gh auth login                       # HTTPS, log in with a browser
+gh auth status
+```
+
+### 2. Create your repo from the template
+
+```bash
+gh repo create <owner>/<new-repo> --public --template SziNo/eks-platform-template --clone
+cd <new-repo>
+```
+
+The new repo has the code and the history of one commit, but **none of the settings** (step 4 adds them).
+`--private` works too; some protections (e.g. required reviewers on environments) need a paid GitHub plan
+for private repos.
+
+### 3. Fill in your values
+
+```bash
+for root in bootstrap infra platform; do
+  cp terraform/$root/terraform.tfvars.example terraform/$root/terraform.tfvars   # git-ignored
+done
+```
+
+Every value is explained in the `.example` files. The ones that are different for everyone:
+
+| Value                          | Where                                 | How to get it                                                                                                                                           |
+| ------------------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project_name`, `region`       | all three tfvars                      | your choice; must be the same everywhere (`apply-all.sh` checks it). Lowercase, short: it prefixes resource names                                       |
+| `public_access_cidrs`          | `terraform/infra/terraform.tfvars`    | your public IP as `/32`: `curl -s https://checkip.amazonaws.com`. The EKS API accepts only this (`apply-all.sh` checks it)                              |
+| `cluster_admin_principal_arns` | `terraform/infra/terraform.tfvars`    | `aws sts get-caller-identity --query Arn --output text`. SSO: use the role ARN **without** the `aws-reserved/sso.amazonaws.com/...` path                |
+| `kubernetes_version`           | `terraform/infra/terraform.tfvars`    | a version in standard support: ``aws eks describe-cluster-versions --query 'clusterVersions[?versionStatus==`STANDARD_SUPPORT`].clusterVersion'``       |
+| `github_repo`                  | `terraform/infra/terraform.tfvars`    | YOUR new repo, `owner/repo`: the CI roles trust only this repo                                                                                          |
+| `create_github_oidc_provider`  | `terraform/infra/terraform.tfvars`    | one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers`. Listed `token.actions.githubusercontent.com` → `false`, else `true` |
+| `state_bucket_name`            | `terraform/infra/terraform.tfvars`    | `<project_name>-tfstate-<account_id>-<region>`; account ID: `aws sts get-caller-identity --query Account --output text`                                 |
+| `ecr_repositories`             | `terraform/infra/terraform.tfvars`    | one per container image, e.g. `["backend", "frontend"]`; a test run: `["app"]`                                                                          |
+| `ecr_force_delete`             | `terraform/infra/terraform.tfvars`    | `true` for short-lived test environments (teardown deletes the images too)                                                                              |
+| `cluster_name`                 | `terraform/platform/terraform.tfvars` | `<project_name>-eks`                                                                                                                                    |
+
+`backend.hcl` is written by `apply-all.sh`: nothing to copy.
+
+### 4. Repository settings (once per repo)
+
+**Settings are not copied from a template.** The script is idempotent: safe to run again any time.
+
+```bash
+./scripts/github-setup.sh
+```
+
+| What                     | Setting                                                                                                                                                                            |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Security                 | secret scanning + push protection, Dependabot alerts + security updates                                                                                                            |
+| Actions                  | `GITHUB_TOKEN` read-only by default; fork pull requests need approval                                                                                                              |
+| Ruleset `protect-main`   | no deletion, no force push, pull request required (squash merge), required checks: `terraform-checks`, `helm-charts`, `workflow-lint`, `terraform-plan`, branch must be up to date |
+| Environment `production` | you as required reviewer, no admin bypass, only `main` may deploy                                                                                                                  |
+| Variables                | `AWS_REGION`, `PROJECT_NAME` (from `terraform/infra/terraform.tfvars`)                                                                                                             |
+
+It prints the result at the end. If the fork approval cannot be set through the API, it says so: then Settings →
+Actions → General → Approval for running fork pull request workflows → Require approval for all external contributors.
+
+From now on `main` accepts changes only through pull requests: commit on a branch, `gh pr create`, merge when green.
+
+### 5. Build the environment
+
+```bash
+./scripts/apply-all.sh
+```
+
+| Phase          | What happens                                                                                                                                    | Time     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| checks         | tools, the three tfvars, same project and region, your IP, your identity; then the cost warning: `y` to go on                                   | seconds  |
+| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                          | ~1 min   |
+| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes | ~20 min  |
+| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                  | ~1 min   |
+| platform       | LB controller, Karpenter, Envoy Gateway, gp3: plan → `y` → apply; waits for the components                                                      | ~5-8 min |
+| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                          |          |
+
+Read each plan before you type `y`: Enter alone means NO. If something fails, fix it and run the script again:
+what already exists is not created twice.
+
+### 6. GitHub Actions (optional)
+
+If you skipped it in step 5:
+
+```bash
+./scripts/github-ci-secrets.sh      # the secrets from the Terraform outputs and your tfvars, then CI_AWS_ENABLED=true
+```
+
+The secrets are a **copy** of your local values: run it again after you change `terraform/infra/terraform.tfvars`.
+Only the infra root is applied by CI; `terraform/platform` stays local (the EKS API accepts only your IP).
+
+**Test the whole path once** with a change that changes nothing:
+
+```bash
+git switch -c test/ci
+echo "# CI test" >> terraform/infra/main.tf
+git commit -am "test: CI path" && git push -u origin test/ci
+gh pr create --base main --title "test: CI path" --body "A comment only: the plan must show no changes."
+sleep 15 && gh pr checks --watch                       # 4 green checks; terraform-plan now really runs
+gh run view $(gh run list --branch test/ci --limit 1 --json databaseId --jq '.[0].databaseId')   # the plan summary
+gh pr merge --squash --delete-branch                   # gate 1: you merge
+
+# gate 2: the apply job waits for your approval
+sleep 15
+run_id=$(gh run list --workflow terraform-apply.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+env_id=$(gh api "repos/<owner>/<repo>/environments/production" --jq .id)
+gh api -X POST "repos/<owner>/<repo>/actions/runs/$run_id/pending_deployments" \
+  -F "environment_ids[]=$env_id" -f state=approved -f comment="reviewed"
+gh run watch "$run_id"                                 # plan: no changes, the apply step is skipped
+git switch main && git pull
+```
+
+(Approving in the browser works too: the run's page → Review deployments.)
+
+### 7. Check that the platform works
+
+```bash
+./scripts/smoke-test.sh             # or: --skip-karpenter (no extra EC2 node)
+```
+
+| Test                                                                     | Proves                                      |
+| ------------------------------------------------------------------------ | ------------------------------------------- |
+| HTTP 200 through the Gateway                                             | Gateway → Envoy → NLB (LB controller) → pod |
+| a route from a namespace without `gateway-access=true` is refused        | the Gateway's namespace isolation           |
+| a pod writes to a PVC                                                    | gp3 StorageClass, EBS CSI driver            |
+| a pod that only fits on a Karpenter node runs                            | Karpenter launches nodes                    |
+| you are cluster admin; a ServiceAccount without RBAC cannot read secrets | access entries, RBAC                        |
+
+Everything runs in temporary namespaces and is deleted at the end. `kubectl` works too: `kubectl get pods -A`.
+
+### 8. Destroy everything
+
+```bash
+./scripts/teardown.sh
+```
+
+Type the project name once, then it runs on its own (~20-25 minutes): GitHub CI off, project namespaces (volumes,
+load balancers), Karpenter nodes, `platform`, `infra`, the state bucket. At the end it lists anything still tagged
+with your project. Your local files stay ready for the next run.
+
+### Working locally without a remote state
+
+Before the first `apply-all.sh`, or after a teardown, there is no state bucket. To plan anyway:
+
+```bash
+cd terraform/infra                                     # or terraform/platform
+cp backend_override.tf.example backend_override.tf     # teardown.sh does this for you
+terraform init -reconfigure
+terraform plan
+```
+
+**Plan only, never apply in this mode:** a local state next to the real one in S3 would create everything twice.
+`apply-all.sh` removes `backend_override.tf` (and stops if a local state has resources in it).
+`validate` needs neither: `terraform init -backend=false && terraform validate`.
+
+### When something goes wrong
+
+| Symptom                                                            | Likely cause                                                    | Fix                                                                                                |
+| ------------------------------------------------------------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `apply-all.sh`: your IP is not in `public_access_cidrs`            | your public IP changed                                          | update `public_access_cidrs`, run again (and `github-ci-secrets.sh` if CI is connected)            |
+| `kubectl`: `You must be logged in to the server (Unauthorized)`    | your identity has no access entry                               | your ARN in `cluster_admin_principal_arns` (SSO: without the `aws-reserved/...` path), apply infra |
+| infra apply: `EntityAlreadyExists` for the OIDC provider           | the account already has one                                     | `create_github_oidc_provider = false`                                                              |
+| infra apply: Elastic IP or vCPU limit exceeded                     | service quota (step 0)                                          | request an increase, or `az_count = 2` / `single_nat_gateway = true` for a test                    |
+| teardown: repository not empty (ECR)                               | images and `ecr_force_delete = false`                           | delete the images, or set it to `true` before the teardown                                         |
+| CI plan: `Not authorized to perform sts:AssumeRoleWithWebIdentity` | wrong `github_repo`, or the job's `sub` does not match the role | `github_repo` = this repo; see docs/notes.md, phase 6 (OIDC `sub` table)                           |
+| `gh pr checks`: no checks reported                                 | GitHub needs a few seconds                                      | `sleep 15` and again                                                                               |
+
+More in [docs/notes.md](docs/notes.md): every phase lists its traps and useful commands.
+
+### Day to day without the browser
+
+```bash
+gh pr create --base main --title "..." --body "..."
+sleep 15 && gh pr checks --watch
+gh pr merge --squash --delete-branch
+gh run list --limit 10
+gh run view <run-id> --log-failed
+gh secret list; gh variable list
+```
+
+More in [docs/notes.md](docs/notes.md) (phase 6, "Useful commands").
+
+## Building a project on this template
+
+### Steps
+
+1. **Create the project repo and run steps 1-4 above.** The platform is the same for every project; only the
+   values in the tfvars differ (`project_name`, `ecr_repositories`, ...).
+2. **Decide the stack and the AWS services** the app needs (database, buckets, queues, e-mail, ...). Write the
+   decisions down, like `docs/notes.md` does (alternatives and why).
+3. **Application code** in `apps/<app>/`, one folder per container image, each with a `Dockerfile`.
+   Add every `<app>` to `ecr_repositories`.
+4. **Image builds:** a caller workflow per app (below). The image tag is the git commit SHA.
+5. **Project AWS resources** (database, buckets, queues, their security groups) in a **new root**, e.g.
+   `terraform/app/`: copy the shape of `terraform/infra/` (`versions.tf` with `backend "s3"` and its own
+   `key = "app/terraform.tfstate"`, `providers.tf`, variables, `terraform.tfvars.example`). A separate root keeps
+   the platform untouched and can be destroyed alone. Add it to `apply-all.sh` / `teardown.sh` (after platform /
+   before platform) and to the `validate` loop of `terraform-pr.yml`.
+6. **AWS permissions for the pods** in that root: one `terraform/modules/pod-identity-role` call per ServiceAccount,
+   with only the actions and resources that app needs (no `*`).
+7. **Kubernetes manifests** in `k8s/<app>/`: a namespace labeled `gateway-access=true`, Deployment (resource
+   requests, liveness/readiness probes), Service, HTTPRoute to the Gateway `public` in namespace `gateway`,
+   the ServiceAccount whose name matches the Pod Identity association.
+8. **Deploy:** first `kubectl apply -f k8s/<app>/` by hand; later CI or a GitOps tool (Argo CD, Flux) that writes
+   the new image tag into the manifests.
+9. **Team access** (optional): `namespace_editors` in `terraform/infra/terraform.tfvars` gives a team's IAM role
+   edit rights only in its namespaces.
+10. **Test with `smoke-test.sh` and your own checks; tear down** with `teardown.sh` (it deletes every project
+    namespace first, so its volumes and load balancers do not stay behind).
+
+A caller workflow for an app's image:
+
+```yaml
+# .github/workflows/app-backend.yml
+name: app-backend
+on:
+  push:
+    branches: [main]
+    paths: [apps/backend/**]
+permissions: {}
+jobs:
+  image:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/ecr-push.yml
+    with:
+      app: backend # the folder under apps/ (and the ECR repository <project>/backend)
+    secrets: inherit
+```
+
+By hand, from `main`: `gh workflow run ecr-push.yml -f app=backend`.
+
+### Where to add things
+
+The template contains only working code, no empty placeholder modules. This is where the new parts of a project usually go:
 
 | What you need                                                                          | Where                                                                                    | Notes                                                                                                                                                         |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -47,48 +343,38 @@ this is where the new parts usually go:
 | Another group of nodes (GPU, ARM, Windows)                                             | usually a new Karpenter NodePool; a managed node group in `terraform/infra/modules/eks/` | a NodePool uses the existing Karpenter node role; a managed node group gets its own from `terraform/modules/node-role` (base policies + extra ones if needed) |
 | A module used by only one root                                                         | that root's `modules/` folder                                                            | move it to `terraform/modules/` only when a second root needs it                                                                                              |
 
-## Using this template
+### Tips
 
-> Detailed steps will be added as the phases are completed.
+- **Do not change the platform for one app.** Project needs go into the project's own root, namespace and manifests;
+  a platform change (a new add-on, a new NodePool) is a decision for every app on it.
+- **Image tags in manifests must exist:** the SHA of the commit where `apps/<app>/` last changed, not the SHA of a
+  manifest-only commit (`ImagePullBackOff`).
+- **Resource requests on every container:** Karpenter sizes the nodes from them; without them pods are packed badly.
+- **Secrets of the app** (database password, API keys) never in git or in plain manifests: AWS Secrets Manager or
+  SSM Parameter Store, read with the app's Pod Identity role, or the External Secrets Operator as a platform add-on.
+- **HTTPS and DNS** are not in the template (the Gateway listens on HTTP 80): add cert-manager (Let's Encrypt) or an
+  ACM certificate on the NLB, and ExternalDNS for the records, as platform add-ons.
+- **Least privilege for the app roles:** start from the exact actions, resources and conditions; widen only
+  when an `AccessDenied` shows what is missing.
+- **Keep the CI rules:** new workflows also get `permissions: {}` at the top, pinned actions, `persist-credentials:
+false`; run `actionlint` and `zizmor` before pushing.
+- **Costs:** a project that runs longer than a test hour: `single_nat_gateway = true` and `az_count = 2` for
+  non-production, Karpenter `limits` as a cost ceiling, `ecr_force_delete = false` for real images.
 
-1. Create a new repo from the template:
+### Keeping up with the template
 
-   ```bash
-   gh repo create <owner>/<new-repo> --public --template SziNo/eks-platform-template --clone
-   ```
+A repo created from a template does not follow it automatically. To bring later template changes in:
 
-2. Set your own values. Copy every `*.example` file to its real name (`terraform.tfvars`, `backend.hcl`)
-   and fill it in. The real files are git-ignored. The values that are different in every new repo:
+```bash
+git remote add template https://github.com/SziNo/eks-platform-template.git
+git fetch template
+git switch -c chore/template-update
+git merge template/main --allow-unrelated-histories     # first time only needs the flag; resolve conflicts
+gh pr create --base main --title "chore: template update" --body "Changes from eks-platform-template."
+```
 
-   | Value                          | Where                                                                                               | Note                                                                                                       |
-   | ------------------------------ | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-   | `project_name`                 | `terraform/bootstrap/` and `terraform/infra/` tfvars                                                | must be the same in both                                                                                   |
-   | `public_access_cidrs`          | `terraform/infra/terraform.tfvars`                                                                  | your IP as `/32`: `curl -s https://checkip.amazonaws.com`                                                  |
-   | `cluster_admin_principal_arns` | `terraform/infra/terraform.tfvars`                                                                  | your IAM identity: `aws sts get-caller-identity --query Arn --output text`                                 |
-   | `github_repo`                  | `terraform/infra/terraform.tfvars`                                                                  | the **new** repo (`owner/repo`): the CI roles trust only this repo                                         |
-   | `create_github_oidc_provider`  | `terraform/infra/terraform.tfvars`                                                                  | only one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers` (exists → `false`) |
-   | `state_bucket_name`            | `terraform/infra/terraform.tfvars`, `terraform/infra/backend.hcl`, `terraform/platform/backend.hcl` | output of `terraform/bootstrap`                                                                            |
-   | `ecr_repositories`             | `terraform/infra/terraform.tfvars`                                                                  | one repository per container image of your app                                                             |
-   | `cluster_name`                 | `terraform/platform/terraform.tfvars`                                                               | output of `terraform/infra`: `terraform output -raw cluster_name`                                          |
-
-3. Apply the repository settings. **Settings are not copied from a template**, so run this once in every new repo
-   (it is idempotent: safe to run again any time):
-
-   ```bash
-   ./scripts/github-setup.sh                  # the repo of the current folder (or: ./scripts/github-setup.sh <owner>/<repo>)
-   ```
-
-   | What                     | Setting                                                                                                                                                                            |
-   | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | Security                 | secret scanning + push protection, Dependabot alerts + security updates                                                                                                            |
-   | Actions                  | `GITHUB_TOKEN` read-only by default; fork pull requests need approval                                                                                                              |
-   | Ruleset `protect-main`   | no deletion, no force push, pull request required (squash merge), required checks: `terraform-checks`, `helm-charts`, `workflow-lint`, `terraform-plan`, branch must be up to date |
-   | Environment `production` | you as required reviewer, no admin bypass, only `main` may deploy                                                                                                                  |
-   | Variables                | `AWS_REGION`, `PROJECT_NAME` (from `terraform/infra/terraform.tfvars`)                                                                                                             |
-
-   The script prints the result at the end. If the fork approval cannot be set through the API, it says so:
-   then set it in the browser (Settings → Actions → General → Approval for running fork pull request workflows
-   from contributors → Require approval for all external contributors).
+Or pick single changes: `git cherry-pick <commit>`. Read [docs/notes.md](docs/notes.md) for why each piece is the
+way it is before changing it.
 
 ## Roadmap
 
@@ -99,6 +385,9 @@ this is where the new parts usually go:
 - [ ] **Phase 4:** ECR and GitHub OIDC
 - [ ] **Phase 5:** platform: AWS Load Balancer Controller, Karpenter, Gateway API
 - [ ] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
+- [ ] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
+
+The boxes are ticked after the first live run: until then the code is validated and planned, not applied.
 
 ## Projects built from this template
 
