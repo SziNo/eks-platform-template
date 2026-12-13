@@ -177,7 +177,7 @@ data "aws_iam_policy_document" "iam_integration" {
   statement {
     sid       = "AllowPassingInstanceRole"
     actions   = ["iam:PassRole"]
-    resources = [aws_iam_role.node.arn]
+    resources = [module.node_role.role_arn]
 
     condition {
       test     = "StringEquals"

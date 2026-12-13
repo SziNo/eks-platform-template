@@ -1431,3 +1431,116 @@ grep -rnE 'aws_iam_role\.addon|pod_identity_assume_role' terraform/infra/modules
 # the same number of resources as before, and the new addresses
 terraform plan -no-color | grep -E '^Plan:|module\.eks\.module\.addon_role'
 ```
+
+## Refactor (part 2): shared `node-role` module
+
+### The plan: one module for every node role
+
+After `pod-identity-role`, the whole `terraform/` folder was checked for more repeated code. One real candidate:
+the node role, almost letter for letter the same in two places.
+
+| Part                                          | `infra/modules/eks/iam.tf` (system node group)      | `platform/modules/karpenter/node.tf` |
+| --------------------------------------------- | --------------------------------------------------- | ------------------------------------ |
+| trust (`ec2.amazonaws.com`, `sts:AssumeRole`) | ✓                                                   | ✓                                    |
+| IAM role                                      | `<cluster>-node`                                    | `<cluster>-karpenter-node`           |
+| base policies `worker`, `ecr_pull`, `ssm`     | ✓                                                   | ✓ the same 3 ARNs                    |
+| NO `AmazonEKS_CNI_Policy` (md 9.6)            | ✓                                                   | ✓                                    |
+| `EC2_LINUX` access entry                      | – (EKS creates it for a managed node group, md 8.3) | ✓                                    |
+
+Only two uses, so the rule of three is not met yet. Extracted anyway, because:
+
+- The point is not the number of lines but that the **policy list must stay in sync**. A change for nodes (a new
+  policy, or someone "fixing" a problem by adding the CNI policy) would be needed in two places.
+- A project often adds a third node group (GPU, ARM, Windows): same role, maybe one extra policy.
+- No state yet: the refactor is free now.
+
+```text
+terraform/modules/node-role/      trust + role + base policies + extra policies + optional EC2_LINUX entry
+   ▲                  ▲
+   │                  └── platform/modules/karpenter/node.tf   module "node_role"  (access_entry = { cluster_name })
+   └───────────────────── infra/modules/eks/iam.tf             module "node_role"  (access_entry = null)
+```
+
+### The module's inputs
+
+| Input               | Type                                 | System node group | Karpenter                  |
+| ------------------- | ------------------------------------ | ----------------- | -------------------------- |
+| `name`              | `string` (1-64 chars)                | `<cluster>-node`  | `<cluster>-karpenter-node` |
+| `extra_policy_arns` | `set(string)`, no default            | `[]`              | `[]`                       |
+| `access_entry`      | `object({ cluster_name })` or `null` | `null`            | `{ cluster_name = ... }`   |
+
+- **The 3 base policies are fixed in the module, not an input.** That list is the module's knowledge: every node
+  role gets exactly these.
+- **A validation forbids `AmazonEKS_CNI_Policy` in `extra_policy_arns`** (md 9.6): the VPC CNI has its own
+  Pod Identity role; on the node role every pod could reach it if the IMDS hop limit ever changed (md 8.4).
+- **`extra_policy_arns` has no default**, callers write `[]`: the refined rule allows `optional()` defaults only on
+  object attributes, and this is a single, standalone set.
+- **`access_entry` is a nullable object with one field.** A nullable string would be enough today. The object keeps
+  the same pattern as `association` in `pod-identity-role`, and a new field later does not change the calls.
+
+### Callers wait for the whole module
+
+The managed node group and the Karpenter `nodes` release get the role through `role_arn` / `role_name`. That
+reference waits only for the **role**, not for its policy attachments (or the access entry). So both use
+`depends_on = [module.node_role]`: on create the policies are attached before the first node starts, on destroy
+they stay until the nodes are gone. The Karpenter `nodes` release waited only for the access entry before; now it
+waits for the policies too.
+
+### Proof
+
+The infra plan is still `56 to add`; the node role is at its new address:
+
+```text
+module.eks.module.node_role.aws_iam_role.this
+module.eks.module.node_role.aws_iam_role_policy_attachment.base["ecr_pull"]
+module.eks.module.node_role.aws_iam_role_policy_attachment.base["ssm"]
+module.eks.module.node_role.aws_iam_role_policy_attachment.base["worker"]
+```
+
+The node trust document has a different data source `id` than the Pod Identity trust (different JSON: EC2, not pods).
+
+### Checked, but not extracted
+
+| Repetition                                                  | Where                           | Why not                                                                                     |
+| ----------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------- |
+| Cluster role (`eks.amazonaws.com` trust)                    | 1 place                         | nothing to share                                                                            |
+| GitHub OIDC roles                                           | 1 module, `for_each`            | already in one place                                                                        |
+| Karpenter SQS + EventBridge                                 | 1 place                         | only Karpenter needs it                                                                     |
+| Local Helm chart pattern                                    | 2 charts with different content | only the form is the same                                                                   |
+| `aws_caller_identity`                                       | 2 places, 1 line each           | a module would be bigger than what it replaces                                              |
+| `versions.tf` / backend block                               | every root                      | no variables in a backend block: cannot be shared                                           |
+| State bucket security (PAB, SSE, versioning, TLS-only Deny) | 1 place (bootstrap)             | **later candidate**: a `secure-bucket` module when an app root needs S3 buckets, not before |
+
+### `modules/` folders: the name is the kind, the place is the scope
+
+Under `terraform/` there are two kinds of folders side by side: **roots** (`bootstrap`, `infra`, `platform`: they
+are applied) and **building blocks** (`modules`: never applied directly).
+
+| Place                         | Who may use it         |
+| ----------------------------- | ---------------------- |
+| `terraform/infra/modules/`    | only the infra root    |
+| `terraform/platform/modules/` | only the platform root |
+| `terraform/modules/`          | every root (shared)    |
+
+| Layout                                                                     | Where it is common                                  | Why not (for now)                                                                                    |
+| -------------------------------------------------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Roots + `modules/` side by side** (chosen)                               | HashiCorp examples, many monorepos                  | – : `modules` is the name everyone looks for                                                         |
+| Roots in their own parent folder: `live/`, `stacks/`, `envs/` + `modules/` | Terragrunt (`live/` + `modules/`), bigger companies | worth it with many roots or several environments (dev, prod): a project decision, not the template's |
+| `common-modules`, `shared-modules`, `lib`                                  | less common                                         | the place already says "shared"; not a standard name                                                 |
+
+### Useful commands (node-role)
+
+```bash
+# the same checks as for pod-identity-role
+cd terraform/modules/node-role
+terraform init -backend=false && terraform validate && terraform fmt -check -diff
+rm -rf .terraform .terraform.lock.hcl
+cd -
+
+# no references left to the old node role addresses
+grep -rnE 'aws_iam_role\.node|node_assume_role|aws_iam_role_policy_attachment\.node' terraform/infra/modules/eks/
+grep -rnE 'aws_iam_role\.node|node_assume_role|aws_eks_access_entry\.node' terraform/platform/modules/karpenter/
+
+# the same number of resources, the new addresses
+(cd terraform/infra && terraform plan -no-color | grep -E '^Plan:|module\.eks\.module\.node_role')
+```

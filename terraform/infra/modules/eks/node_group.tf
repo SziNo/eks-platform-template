@@ -55,7 +55,7 @@ resource "aws_launch_template" "system" {
 resource "aws_eks_node_group" "system" {
   cluster_name    = aws_eks_cluster.this.name
   node_group_name = "system"
-  node_role_arn   = aws_iam_role.node.arn # every node in the group gets this role, also the ones started later (md 8.5)
+  node_role_arn   = module.node_role.role_arn # every node in the group gets this role, also the ones started later (md 8.5)
   subnet_ids      = var.private_subnet_ids
 
   # Bottlerocket: a minimal, container-only OS (read-only root, no package manager, SELinux).
@@ -87,8 +87,9 @@ resource "aws_eks_node_group" "system" {
 
   depends_on = [
     # Hidden dependency: the nodes need their policies to join the cluster, and on delete
-    # the policies must stay until the nodes are gone
-    aws_iam_role_policy_attachment.node,
+    # the policies must stay until the nodes are gone. The role_arn reference above waits only
+    # for the role, so the whole module (with its policy attachments).
+    module.node_role,
     # The CNI (with its Pod Identity role), the Pod Identity agent and kube-proxy must exist BEFORE the nodes,
     # otherwise the nodes start without a CNI and stay NotReady (see addons.tf)
     aws_eks_addon.before_compute,

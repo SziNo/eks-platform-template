@@ -57,7 +57,7 @@ resource "helm_release" "nodes" {
 
   values = [yamlencode({
     clusterName    = var.cluster_name
-    nodeRoleName   = aws_iam_role.node.name # node.tf
+    nodeRoleName   = module.node_role.role_name # node.tf
     amiAlias       = var.node_pool.ami_alias
     dataVolumeSize = "${var.node_pool.data_volume_size_gb}Gi"
 
@@ -71,7 +71,7 @@ resource "helm_release" "nodes" {
 
   depends_on = [
     helm_release.karpenter,                       # the CRDs (NodePool, EC2NodeClass) come with it
-    aws_eks_access_entry.node,                    # new nodes must be able to join (md 8.3)
+    module.node_role,                             # role, policies and EC2_LINUX access entry: new nodes must be able to join (md 8.3)
     aws_ec2_tag.cluster_security_group_discovery, # the EC2NodeClass finds the SG by this tag
   ]
 }
