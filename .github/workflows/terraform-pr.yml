@@ -68,16 +68,26 @@ jobs:
         with:
           version: ${{ env.HELM_VERSION }}
 
-      # Every folder with a Chart.yaml under terraform/ is one of our charts
+      # Every folder with a Chart.yaml under terraform/ is one of our charts.
+      # Our charts get every value from Terraform (values.yaml is empty, templates use `required`),
+      # so each chart has test values in ci/*-values.yaml (the chart-testing convention).
       - name: helm lint + template
         run: |
+          shopt -s nullglob # an unmatched glob becomes an empty list, not the pattern itself
           find terraform -name Chart.yaml -not -path '*/.terraform/*' -print0 |
             while IFS= read -r -d '' chart_file; do
               chart=$(dirname "$chart_file")
-              echo "::group::$chart"
-              helm lint "$chart"
-              helm template test "$chart" > /dev/null # renders every template: catches broken {{ }}
-              echo "::endgroup::"
+              values_files=("$chart"/ci/*-values.yaml)
+              if [ "${#values_files[@]}" -eq 0 ]; then
+                echo "::error::$chart has no ci/*-values.yaml: add test values for CI"
+                exit 1
+              fi
+              for values in "${values_files[@]}"; do
+                echo "::group::$chart with $values"
+                helm lint "$chart" -f "$values"
+                helm template test "$chart" -f "$values" > /dev/null # renders every template: catches broken {{ }}
+                echo "::endgroup::"
+              done
             done
 
   # ---------- The workflows themselves: syntax (actionlint) and security (zizmor) ----------
