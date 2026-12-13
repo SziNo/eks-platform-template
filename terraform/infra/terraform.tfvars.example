@@ -29,7 +29,7 @@ system_node_group = {
 }
 
 # ---------- Cluster access (md 7) ----------
-# People only; the CI apply role is added automatically.
+# People only: the CI roles get no cluster access (terraform/platform is applied locally, notes phase 6).
 # Your own identity: aws sts get-caller-identity --query Arn --output text
 # SSO roles: arn:aws:iam::<account>:role/AWSReservedSSO_... (WITHOUT the aws-reserved/... path)
 cluster_admin_principal_arns = [
