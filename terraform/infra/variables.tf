@@ -71,7 +71,7 @@ variable "system_node_group" {
 
 # ---------- Cluster access (md 7) ----------
 variable "cluster_admin_principal_arns" {
-  description = "IAM users/roles that get cluster admin (people). The CI apply role is added automatically. Never from aws_caller_identity (md 7.6)."
+  description = "IAM users/roles that get cluster admin (people). CI roles get no cluster access (phase 6). Never from aws_caller_identity (md 7.6)."
   type        = set(string)
 
   validation {

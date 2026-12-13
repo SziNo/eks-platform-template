@@ -1,0 +1,134 @@
+# terraform apply of the infra root, after a pull request was merged to main.
+# Runs in the `production` environment: it WAITS for a reviewer's approval, and only main may deploy there.
+# The gha-apply role (admin, md 10.2) trusts only sub = repo:<owner>/<repo>:environment:production.
+# terraform/platform is NOT applied here: the EKS endpoint accepts only our own IP (notes phase 6, decision A).
+name: terraform-apply
+
+on:
+  push:
+    branches: [main]
+    # A paths filter is fine here: this is not a required check, it blocks no pull request.
+    # No approval request for a README-only change.
+    paths:
+      - terraform/infra/**
+      - terraform/modules/** # shared modules used by infra
+      - .github/workflows/terraform-apply.yml
+  workflow_dispatch: {} # manual run: Actions tab or `gh workflow run terraform-apply.yml`
+
+permissions: {}
+
+# One apply at a time, and NEVER cancel a running one: a half-finished apply can leave half-created
+# resources and a stuck state lock. A newer run waits until the current one is done.
+concurrency:
+  group: terraform-infra-apply
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: 1.16.4 # the same as locally
+
+jobs:
+  terraform-apply:
+    name: terraform-apply
+    if: vars.CI_AWS_ENABLED == 'true' # off until the CI roles exist (first apply is local)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60 # creating an EKS cluster alone takes 15-20 minutes
+    # The approval happens HERE, before the job starts. Environment settings (set with gh, notes phase 6):
+    # required reviewer, deployment branches = main only. Without them, any branch could reach the admin role.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # the OIDC token for AWS: sub = repo:<owner>/<repo>:environment:production
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    defaults:
+      run:
+        working-directory: terraform/infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # Environment secrets of `production` (not repository secrets): only this job can read them
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_APPLY_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-apply-${{ github.run_id }} # shows up in CloudTrail
+          mask-aws-account-id: true
+
+      # The same masking as in terraform-pr.yml: account ID, every IPv4 and e-mail address of the tfvars
+      - name: Write terraform.tfvars and mask sensitive values
+        env:
+          INFRA_TFVARS: ${{ secrets.INFRA_TFVARS }}
+        run: |
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          echo "::add-mask::$account_id"
+
+          printf '%s\n' "$INFRA_TFVARS" > terraform.tfvars
+
+          { grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' terraform.tfvars || true
+            grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' terraform.tfvars || true
+          } | sort -u | while read -r value; do
+            echo "::add-mask::$value"
+          done
+
+      - name: terraform init
+        env:
+          STATE_BUCKET: ${{ secrets.STATE_BUCKET }}
+          REGION: ${{ vars.AWS_REGION }}
+        run: terraform init -backend-config="bucket=$STATE_BUCKET" -backend-config="region=$REGION"
+
+      # Plan AFTER the approval, on the current main: what was reviewed is the plan of the pull request.
+      # The ruleset ("branch must be up to date") and the concurrency group keep the two close.
+      - name: terraform plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan > plan.txt 2>&1
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then
+            echo "::error::terraform plan failed (last lines below, masked)"
+            tail -n 40 plan.txt
+            exit 1
+          fi
+          echo "changes=$([ "$code" -eq 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      # Apply exactly the saved plan (no new plan, no prompt). Output to a file: it lists resource IDs.
+      - name: terraform apply
+        if: steps.plan.outputs.changes == 'true'
+        run: |
+          set +e
+          terraform apply -no-color -lock-timeout=5m tfplan > apply.txt 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            echo "::error::terraform apply failed (last lines below, masked). Check the state with a local plan."
+            tail -n 40 apply.txt
+            exit 1
+          fi
+
+      # Job summary: only the result lines, sanitized (defense in depth, like in terraform-pr.yml)
+      - name: Summary
+        if: always() # also after a failure: show how far it got
+        run: |
+          account_id=$(aws sts get-caller-identity --query Account --output text 2>/dev/null || echo NO_ACCOUNT_ID)
+          sanitize() {
+            sed -E -e "s/${account_id}/***/g" \
+                   -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/***/g' \
+                   -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/***/g'
+          }
+          {
+            echo "### terraform apply: infra"
+            echo
+            [ -f plan.txt ] && grep -E '^(Plan:|No changes\.)' plan.txt | sanitize
+            [ -f apply.txt ] && grep -E '^(Apply complete!|Error:)' apply.txt | sanitize
+            echo
+            echo "Full output: not printed (public repository). Details: run \`terraform plan\` locally."
+          } >> "$GITHUB_STEP_SUMMARY"

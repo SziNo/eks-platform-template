@@ -11,41 +11,26 @@
 # ==========================================================================================
 
 locals {
-  # Cluster admins = the people from tfvars + the CI apply role (it applies terraform/platform/: Helm charts, CRDs, md 7.4).
-  # A MAP with fixed keys, not a set: the CI role ARN is "known after apply" until the first apply,
-  # and for_each KEYS must be known at plan time (values may be unknown). md 7.6
+  # Cluster admins = the people from tfvars. Key = value = the ARN (known from tfvars, so usable as a for_each key).
   #
-  # Example. With this in terraform.tfvars:
-  #   cluster_admin_principal_arns = ["arn:aws:iam::362099375729:user/szino1848@gmail.com"]
-  #
-  # the two maps before merge():
-  #   { "arn:aws:iam::362099375729:user/szino1848@gmail.com" = "arn:aws:iam::362099375729:user/szino1848@gmail.com" }
-  #   { "gha-apply" = (known after apply) }       # after the first apply: "arn:aws:iam::362099375729:role/szino-project-gha-apply"
-  #
-  # local.cluster_admins after merge():
-  #   {
-  #     "arn:aws:iam::362099375729:user/szino1848@gmail.com" = "arn:aws:iam::362099375729:user/szino1848@gmail.com"
-  #     "gha-apply"                                          = (known after apply)
-  #   }
-  #
-  # The resource addresses come from the KEYS (both known at plan time):
-  #   aws_eks_access_entry.admin["arn:aws:iam::362099375729:user/szino1848@gmail.com"]
-  #   aws_eks_access_entry.admin["gha-apply"]
-  # The principal_arn comes from the VALUES (each.value), which may still be unknown during plan.
-  cluster_admins = merge(
-    { for arn in var.cluster_admin_principal_arns : arn => arn }, # people: key = the ARN (known from tfvars)
-    { gha-apply = module.github_oidc.role_arns["apply"] },        # CI: fixed key, the ARN (value) is not known yet
-  )
-  # NOT here on purpose: the plan role (read-only on PRs) and the ecr-push role (images only) get no cluster access
+  # NOT here, on purpose (phase 6, decision A):
+  #   - the CI apply role: the EKS endpoint accepts only our own IP (public_access_cidrs), so a GitHub runner
+  #     cannot reach the Kubernetes API anyway; terraform/platform is applied locally. Least privilege: no
+  #     cluster rights for a role that does not use them. Until phase 6 it was merged in here with a FIXED
+  #     map key ("gha-apply"), because its ARN is "known after apply" and for_each keys must be known at
+  #     plan time (md 7.6, notes phase 4). To give CI cluster access again (endpoint options B/C, notes
+  #     phase 6), add it back the same way.
+  #   - the plan role (read-only on PRs) and the ecr-push role (images only)
+  cluster_admins = { for arn in var.cluster_admin_principal_arns : arn => arn }
 }
 
-# ---------- Cluster admins: people from tfvars + the CI apply role ----------
+# ---------- Cluster admins: people from tfvars ----------
 resource "aws_eks_access_entry" "admin" {
   for_each = local.cluster_admins
 
   cluster_name  = module.eks.cluster_name
   principal_arn = each.value # the map VALUE is the ARN (the key is only the address)
-  type          = "STANDARD" # a person or CI (EC2_LINUX would be a node)
+  type          = "STANDARD" # a person (EC2_LINUX would be a node)
 }
 
 resource "aws_eks_access_policy_association" "admin" {
