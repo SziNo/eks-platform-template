@@ -1544,3 +1544,418 @@ grep -rnE 'aws_iam_role\.node|node_assume_role|aws_eks_access_entry\.node' terra
 # the same number of resources, the new addresses
 (cd terraform/infra && terraform plan -no-color | grep -E '^Plan:|module\.eks\.module\.node_role')
 ```
+
+## Phase 6: CI/CD with GitHub Actions
+
+### The plan: every change goes through a pull request, CI checks it, an approved job applies it
+
+No long-lived AWS keys anywhere: every job that needs AWS gets short-lived credentials through GitHub OIDC
+(the three CI roles from phase 4, md 10.2). The repository is **public**, so its Actions logs are public too:
+this shaped many decisions below.
+
+### The big picture: what runs when
+
+```text
+1. PULL REQUEST to main (terraform-pr.yml)                                           AWS?
+   ┌──────────────────────────┬───────────────────────────┬──────────────────────────┐
+   │ terraform-checks         │ helm-charts               │ workflow-lint            │ no
+   │  fmt -check (cheapest)   │  helm lint + template     │  actionlint (syntax)     │
+   │  init -backend=false     │  with ci/*-values.yaml    │  zizmor (security)       │
+   │  validate (3 roots)      │                           │                          │
+   └────────────┬─────────────┴───────────────────────────┴──────────────────────────┘
+                │ needs: (only if the code is valid)
+                ▼
+   terraform-plan  (only if CI_AWS_ENABLED, not a fork, not Dependabot)              read-only
+     OIDC -> gha-plan role (sub = repo:<owner>/<repo>:pull_request)
+     plan of terraform/infra -> file; job summary: counts + changed addresses (masked, sanitized)
+
+   Ruleset: all 4 checks required (skipped = success), branch up to date, squash merge only
+                │
+                ▼ merge
+2. PUSH to main, terraform/infra/** or terraform/modules/** changed (terraform-apply.yml)
+   terraform-apply  environment: production -> WAITS for approval, only main may deploy   admin
+     OIDC -> gha-apply role (sub = repo:<owner>/<repo>:environment:production)
+     plan (after the approval, on the current main) -> apply tfplan (only if there are changes)
+
+3. IMAGES: a project's caller workflow (push to main, apps/<app>/** changed)
+   or a manual run from main  ->  ecr-push.yml (reusable)                                push only
+     OIDC -> gha-ecr-push role (sub = repo:<owner>/<repo>:ref:refs/heads/main)
+     docker build apps/<app> -> <project>/<app>:<git sha> (skipped if the tag exists)
+
+4. DEPENDABOT (weekly, Monday 06:00 Budapest, 7-day cooldown)
+     pull requests for GitHub Actions (SHA + version comment) and Terraform providers (lock files)
+     -> the same pull request checks (plan skipped: run it locally before merging)
+```
+
+**Why this order:**
+
+- **Fail fast, cheap first.** `fmt` takes seconds, `validate` needs provider downloads, `plan` needs AWS and the
+  state. A typo stops the run before anything expensive or anything that touches AWS.
+- **Independent checks run in parallel.** Terraform, Helm and workflow linting do not depend on each other: the
+  total time is the slowest job, not the sum.
+- **`needs:` only where there is a real dependency.** The plan only makes sense for valid code.
+- **Apply after merge, with a human gate.** Review happens on the pull request (code + plan summary); the apply
+  waits for an approval, and only `main` can reach the environment.
+
+### What runs where
+
+| Root                  | Plan                                                  | Apply                          | Why                                                                                |
+| --------------------- | ----------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
+| `terraform/bootstrap` | local                                                 | local                          | creates the state bucket; local state; changes almost never                        |
+| `terraform/infra`     | CI (pull request, gha-plan)                           | CI (main, gha-apply, approval) | AWS APIs only; the FIRST apply is local, because it creates the CI roles (md 10.2) |
+| `terraform/platform`  | CI validates only (fmt, validate, helm lint/template) | local                          | it needs the Kubernetes API, which accepts only our IP (decision 1)                |
+
+### The OIDC `sub` decides which role a job can get
+
+The trust policy of each role checks the `sub` claim of the GitHub token (phase 4). The `sub` depends on HOW the
+job runs, so every workflow must match its role exactly:
+
+| Job             | Must                                                   | `sub`                                        | If it is wrong                                |
+| --------------- | ------------------------------------------------------ | -------------------------------------------- | --------------------------------------------- |
+| terraform-plan  | `on: pull_request`, NO `environment:`                  | `repo:<owner>/<repo>:pull_request`           | an environment changes the sub -> AWS refuses |
+| terraform-apply | `environment: production`                              | `repo:<owner>/<repo>:environment:production` | without it: `ref:refs/heads/main` -> refused  |
+| ecr-push        | push to main or a manual run from main, NO environment | `repo:<owner>/<repo>:ref:refs/heads/main`    | another branch -> refused                     |
+
+**The real lock on the admin role is the environment's settings, not only the trust policy.** Any branch could
+write a workflow with `environment: production`. What stops it: deployment branches = `main` only, a required
+reviewer, and no admin bypass (`scripts/github-setup.sh`).
+
+### Decisions
+
+**1. The platform root and the locked EKS endpoint**
+
+The EKS public endpoint accepts only our IP (`public_access_cidrs`). A GitHub-hosted runner has a random IP.
+
+| Option                                                               | Pros                                           | Cons                                                                                    |
+| -------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **A. Platform applied locally; CI only validates it** (chosen)       | endpoint stays locked; simple; least privilege | platform changes are not applied by CI                                                  |
+| B. Open the endpoint (`0.0.0.0/0`)                                   | CI can do everything                           | the API is reachable from anywhere (auth still required, but a bigger attack surface)   |
+| C. The job adds its own IP to `public_access_cidrs`, then removes it | endpoint mostly locked                         | each cluster update takes minutes; a failed job leaves the IP in; complex               |
+| D. Self-hosted runner in the VPC                                     | private endpoint possible                      | not allowed for a public repo (anyone's pull request could run code on it); costs money |
+
+Consequence: the `gha-apply` role **lost its ClusterAdmin access entry** (`access.tf`): CI cannot reach the API
+anyway, and a role should not have rights it does not use. The infra plan went from 56 to **54 to add**. To go to
+B or C later: add the role back to `local.cluster_admins` with a fixed map key (md 7.6), as before.
+
+**2. What may appear in a public log**
+
+| Option                                                         | Why (not)                                                                                     |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Full plan in the log or as a pull request comment              | rejected: public and permanent                                                                |
+| Plan file as an artifact                                       | rejected: it contains every value; artifacts of a public repo can be downloaded               |
+| **Mask + sanitize + summary only** (chosen)                    | the full plan goes to a file; the job summary gets the `Plan:` line and the changed addresses |
+| Encrypted artifact (e.g. `age`), only the reviewer can decrypt | the team-sized answer; too much for a solo repo                                               |
+
+Masking details (`::add-mask::`):
+
+- GitHub masks a secret only as the **exact whole string**. The IP inside `["1.2.3.4/32"]` or the e-mail inside an
+  ARN would not be masked, so the job registers every IPv4 and e-mail address of the tfvars one by one.
+- The **account ID** is masked twice: by `configure-aws-credentials` (`mask-aws-account-id`) and by hand from
+  `aws sts get-caller-identity`. Belt and braces: the action is on a new major version, and the code shows it.
+- **Resource addresses are sensitive too**: `aws_eks_access_entry.admin["arn:aws:iam::<account>:user/<e-mail>"]`.
+  The summary goes through a `sanitize` function (sed) as a second layer.
+- The full plan: run `terraform plan` locally.
+
+**3. How CI gets `terraform.tfvars` (git-ignored)**
+
+| Option                                                     | Why (not)                                                                                                                                |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 18 separate `TF_VAR_*` secrets/variables                   | 18 values to keep in sync with the local file by hand                                                                                    |
+| **The whole file in one secret** (`INFRA_TFVARS`) (chosen) | the same file as locally; update: `gh secret set INFRA_TFVARS < terraform/infra/terraform.tfvars`; parts are masked by hand (decision 2) |
+| A committed `ci.tfvars`                                    | real values in a public repo: rejected                                                                                                   |
+
+The state bucket name (contains the account ID) is a secret too, given at `init` with `-backend-config` (no
+`backend.hcl` in CI). Region and project name are not sensitive: repository **variables**.
+
+**4. What exactly is approved**
+
+The environment pauses the job **before** it starts, so the approval comes before this job's plan.
+
+| Option                                                                                 | Why (not)                                                                            |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| **Plan + apply in the approved job** (chosen); the reviewed plan is the pull request's | simple; "branch must be up to date" + the concurrency group keep the two plans close |
+| Plan job -> plan file as artifact -> approved apply job                                | the exact plan is applied, but the plan file is sensitive (decision 2)               |
+
+If the plan shows no changes (e.g. a re-run), the apply step is skipped.
+
+**5. State lock for the read-only plan**
+
+`use_lockfile = true` writes a `.tflock` object even during a plan. Solved in phase 4: the gha-plan role may
+`PutObject`/`DeleteObject` only `*.tflock` in the state bucket. Plans and applies wait for each other
+(`-lock-timeout=5m`).
+
+**6. Fork and Dependabot pull requests**
+
+| Pull request from | AWS plan job                                         | Why                                                                                            |
+| ----------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| a fork            | skipped (`head.repo.full_name == github.repository`) | GitHub gives no OIDC token and no secrets to forks: good, it must stay so                      |
+| Dependabot        | skipped (`github.actor != 'dependabot[bot]'`)        | its runs cannot read repository secrets; run the plan locally before merging a provider update |
+
+A skipped required check counts as success, so these pull requests are not blocked. Never `pull_request_target`
+with a checkout of the pull request's code: that would give untrusted code the repository's secrets.
+
+**7. Repository secrets vs environment secrets** (zizmor `secrets-outside-env`)
+
+| Job             | Secrets                                                                    | Why                                                                                                                                                                                                                                                                 |
+| --------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| terraform-plan  | repository secrets, `# zizmor: ignore[secrets-outside-env]` on the 3 lines | an environment would change the `sub` and the plan role would refuse. They are configuration (ARN, bucket, tfvars), not credentials: the AWS access is limited by the OIDC trust and the read-only role. Only the owner can write to the repo; forks get no secrets |
+| terraform-apply | **environment secrets** of `production`                                    | here the stakes are real (admin role), and the `sub` is `environment:production` anyway                                                                                                                                                                             |
+| ecr-push        | repository secret                                                          | same reason as the plan. zizmor did NOT flag it (a reusable workflow gets its secrets from the caller), so it has no ignore comment: an unneeded ignore would suggest a risk that zizmor does not see                                                               |
+
+**8. The ECR push workflow**
+
+| Decision           | Chosen                                                                                     | Alternatives                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Shape              | reusable (`workflow_call`) + `workflow_dispatch`; a project adds a ~15 line caller per app | a full workflow per app: the same 40 lines copied                   |
+| Tag                | the git commit SHA                                                                         | `latest`: ECR is IMMUTABLE, and a moving tag does not say what runs |
+| Tag exists already | skip (`docker manifest inspect`, needs only `ecr:BatchGetImage`)                           | fail: a re-run of the same commit would be red                      |
+| Input check        | regex `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` + the Dockerfile must exist, before checkout       | no check: `../` or `$( )` in a path or command (injection)          |
+| ECR login          | AWS CLI (`get-login-password \| docker login`)                                             | `aws-actions/amazon-ecr-login`: one more dependency for the same    |
+
+A caller workflow of a project:
+
+```yaml
+# .github/workflows/app-backend.yml
+name: app-backend
+on:
+  push:
+    branches: [main]
+    paths: [apps/backend/**]
+permissions: {}
+jobs:
+  image:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/ecr-push.yml
+    with:
+      app: backend
+    secrets: inherit
+```
+
+Trap for later: a pull request that only changes `k8s/backend/` builds no image. The manifest must point to the SHA
+of the commit where `apps/backend/` last changed; the SHA of the k8s commit has no image -> `ImagePullBackOff`.
+Real projects let CI (or a GitOps tool, e.g. Argo CD Image Updater) write the new tag into the manifest.
+
+### Workflow security baseline (every workflow)
+
+| Rule                                  | How                                                                       | Why                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Least privilege token                 | `permissions: {}` at the top, each job lists only what it needs           | the default token can write to the repo                                                                |
+| OIDC only where needed                | `id-token: write` on the AWS jobs only                                    | the token is the key to the role                                                                       |
+| Pinned actions                        | `owner/action@<full commit SHA> # vX.Y.Z`, Dependabot updates both        | a tag can be moved to malicious code; a SHA cannot                                                     |
+| No credentials left behind            | `actions/checkout` with `persist-credentials: false`                      | otherwise the token stays in `.git/config` for every later step                                        |
+| No template injection                 | `${{ }}` values go through `env:`, never straight into `run:`             | an attacker-controlled string (branch name, PR title, input) could become shell code                   |
+| Pinned runner                         | `ubuntu-24.04`, not `ubuntu-latest`                                       | `latest` switches by itself one day                                                                    |
+| Timeouts                              | `timeout-minutes` on every job                                            | the default is 6 hours                                                                                 |
+| Concurrency                           | pull requests: cancel the old run; apply: **never cancel**                | a cancelled apply can leave half-created resources and a stuck lock                                    |
+| No `paths:` filter on required checks | pull request workflow runs on every PR                                    | a required check that never starts blocks the PR forever; the apply workflow may filter (not required) |
+| Linters in CI and locally             | actionlint (syntax, expressions, shellcheck of `run:`), zizmor (security) | mistakes are found before they run                                                                     |
+
+How to find the SHA of an action (an annotated tag has its own SHA, the commit SHA is needed):
+
+```bash
+a=actions/checkout
+tag=$(gh release view -R "$a" --json tagName --jq .tagName)
+gh api "repos/$a/commits/$tag" --jq .sha
+```
+
+### zizmor: personas, ignored and suppressed
+
+| Persona                 | Shows                                                          |
+| ----------------------- | -------------------------------------------------------------- |
+| `regular` (default, CI) | real, reliable findings                                        |
+| `pedantic`              | + style and "good practice" notes                              |
+| `auditor`               | everything, also checks with many false positives (for audits) |
+
+- **"N suppressed"**: findings hidden by the persona. `--persona=pedantic` did not show ours, `--persona=auditor` did.
+  `--min-severity` / `--min-confidence` filter by level, they do not reveal persona-hidden findings.
+- **"N ignored"**: findings accepted on purpose with `# zizmor: ignore[<audit>]` at the end of the line. Only that
+  line, only that audit. The reason goes into a comment above.
+- **Offline vs online**: without a token zizmor skips audits that need the GitHub API (e.g. does the SHA match the
+  version comment). Locally: `GH_TOKEN=$(gh auth token) pipx run zizmor .github/workflows`.
+
+### Helm charts in CI: test values
+
+Our charts get every value from Terraform: `values.yaml` is empty on purpose, and the templates use `required`.
+So `helm template` without values fails (it did, in the first CI run: locally we had used `--set`).
+
+| Option                                                                        | Why (not)                                                                                      |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **`ci/*-values.yaml` in each chart** (chosen, the `chart-testing` convention) | test values next to the chart, versioned; several sets possible; `values.yaml` stays empty     |
+| `--set` in the workflow                                                       | test values far from the chart; a new chart needs a workflow change                            |
+| defaults in `values.yaml`                                                     | the `required` protection is lost: a missing Terraform value would silently install an example |
+
+A `.helmignore` with `ci/` keeps the test values out of the installed chart. The workflow fails with a clear message
+if a chart has no `ci/*-values.yaml`. `shopt -s nullglob`: an unmatched glob becomes an empty list, not the pattern.
+
+### Dependabot
+
+| Decision           | Chosen                                       | Why                                                                     |
+| ------------------ | -------------------------------------------- | ----------------------------------------------------------------------- |
+| Ecosystems         | `github-actions` + `terraform` (the 3 roots) | `docker` waits for the first Dockerfile (commented example in the file) |
+| Grouping           | one pull request per ecosystem               | fewer CI runs; a broken update must be found inside the group           |
+| Schedule           | weekly, Monday 06:00 Europe/Budapest         | daily is noise for a template; security updates come immediately anyway |
+| `cooldown: 7 days` | only for version updates                     | a hijacked release is usually pulled within days                        |
+
+| Dependabot feature | Turned on by                     | Opens a pull request?                           |
+| ------------------ | -------------------------------- | ----------------------------------------------- |
+| alerts             | repo setting (`github-setup.sh`) | no, a Security tab alert                        |
+| security updates   | repo setting (`github-setup.sh`) | yes, immediately, ignores schedule and cooldown |
+| version updates    | `.github/dependabot.yml`         | yes, by schedule and cooldown                   |
+
+**Not updated by Dependabot, check by hand:** the Helm chart versions (in the git-ignored tfvars; `helm search repo`
+/ `helm show chart`) and the actionlint Docker image digest (Docker Hub API, see "Useful commands").
+
+### Repository settings as a script: `scripts/github-setup.sh`
+
+Settings are **not copied** from a template. The old README listed manual `gh` commands, one of them "run only once"
+(a second ruleset `POST` duplicates or fails).
+
+| Option                                                   | Why (not)                                                                                                                                                                                              |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Manual commands in the README                            | copy-paste in every repo; not repeatable                                                                                                                                                               |
+| **Idempotent bash script** (chosen)                      | one command; safe to run again (creates or updates); prints the result                                                                                                                                 |
+| Terraform `github` provider (a `terraform/github/` root) | real IaC with drift detection, the usual choice for many repos in an organization; but it needs an admin GitHub token for Terraform (one more long-lived secret) and secrets would end up in the state |
+
+What it sets: security features, read-only `GITHUB_TOKEN`, fork approval, ruleset `protect-main` (no deletion, no
+force push, pull request with 0 approvals and squash only, 4 required checks from the GitHub Actions app
+`integration_id: 15368`, branch up to date), environment `production` (reviewer, `prevent_self_review: false`,
+`can_admins_bypass: false`, only `main`), variables `AWS_REGION` and `PROJECT_NAME` from the tfvars.
+
+- `set -euo pipefail`: stop at the first error, unset variable or failing pipe: never half-configured.
+- `integration_id` binds a required check to the GitHub Actions app: nothing else can paint a check with the same
+  name green.
+- 0 required approvals: in a solo repo you cannot approve your own pull request. Squash only: one commit per pull
+  request on `main`.
+
+Proven live: a second run said `updated` and `already there`; a merge commit was refused (`Merge commits are not
+allowed`); a direct push to `main` was refused (`GH013: Repository rule violations: Changes must be made through a
+pull request. 4 of 4 required status checks are expected.`).
+
+### Traps of this phase
+
+- **`gh pr checks` right after a push says "no checks reported"**: GitHub needs a few seconds to register the run.
+  `sleep 15 && gh pr checks --watch`.
+- **Helm `required` in CI**: see "test values" above.
+- **Real values in a comment**: an explanation example in `access.tf` (phase 4) contained the real account ID and
+  e-mail. Removed now; it stays in the git history. Account IDs are not secret by AWS's own rules, the e-mail is
+  the IAM user name. Lesson: examples in a public repo use `123456789012` and `my-user`, always.
+- **New major versions of actions** (checkout v7, setup-terraform v4, setup-helm v5, configure-aws-credentials v6):
+  input names can change; actionlint checks them locally.
+
+### Still open (closure)
+
+- `scripts/github-ci-secrets.sh`, after the first local infra apply: repository secrets (plan, ecr-push),
+  `production` environment secrets (apply), then `CI_AWS_ENABLED=true`.
+- The first live test: a pull request -> plan summary -> merge -> approval -> apply ("No changes").
+- Check whether Dependabot pull requests really get no OIDC token (the plan job is skipped for them anyway).
+
+### Next steps (not in the template, a project decision)
+
+- Image signing and provenance / SBOM (supply chain), a vulnerability scanner in CI (e.g. Trivy) on top of ECR scan on push.
+- CD: CI writes the new image tag into the manifests, or a GitOps tool (Argo CD, Flux).
+- Scheduled drift detection: a nightly plan that alerts when the real infrastructure differs from the code.
+- More Terraform linters: tflint (provider-specific mistakes), checkov / trivy config (security misconfigurations).
+- Encrypted plan artifacts for team review (decision 2).
+- The Terraform `github` provider for repository settings when there are many repos.
+
+### Checklist: what to think about in a CI/CD for infrastructure as code
+
+**Identity and permissions**
+
+- [ ] No long-lived keys: OIDC federation, one role per situation (plan, apply, push).
+- [ ] Each role's trust: exact `aud` and `sub` (`StringEquals`), not a wildcard over the whole repo.
+- [ ] Read-only role for pull requests; the only extra right is what the tool must write (the state lock).
+- [ ] The apply role behind a human gate (environment: reviewer, branch restriction, no admin bypass).
+- [ ] Every role gets only the rights it uses (e.g. no cluster access if CI does not reach the cluster).
+
+**Secrets and public logs**
+
+- [ ] What is secret, what is only configuration? Credentials never in the repo; configuration may be a secret
+      just to keep it out of public logs.
+- [ ] Logs, job summaries and artifacts of a public repo are public: mask parts, sanitize summaries, never
+      upload the plan file.
+- [ ] Example values in committed files: documentation values only (`123456789012`, `203.0.113.10`).
+
+**State**
+
+- [ ] Remote state with locking; who may read it, who may write it, who may only lock.
+- [ ] One apply at a time (concurrency group, never cancel), lock timeout instead of an instant failure.
+- [ ] The first apply and the CI roles: chicken and egg, so the first run is local.
+
+**Safety of the change itself**
+
+- [ ] Cheap checks first: fmt, validate, lint; plan only for valid code.
+- [ ] A plan on every pull request; apply only after merge and approval.
+- [ ] What is applied is what was reviewed (or close enough: branch up to date).
+- [ ] Resources outside the state (e.g. Karpenter nodes, load balancers from Services) need their own cleanup.
+
+**Supply chain**
+
+- [ ] Actions pinned to commit SHAs, images to digests; who updates them (Dependabot, or by hand)?
+- [ ] Cooldown for new versions; security updates immediately.
+- [ ] Untrusted input never becomes code (template injection, fork pull requests, `pull_request_target`).
+
+**Reliability and cost**
+
+- [ ] Timeouts on every job; required checks must always start (no path filter on them).
+- [ ] Re-runs are safe (idempotent steps, existing image tag = skip).
+- [ ] What does a failed run leave behind, and how do you see it (summary with `if: always()`)?
+
+**Repeatability**
+
+- [ ] Repository settings as code or as an idempotent script, not as click-through instructions.
+- [ ] The same tool versions locally and in CI (Terraform, Helm, linters).
+
+### Useful commands (phase 6): GitHub from the terminal
+
+```bash
+# ---------- pull requests and checks ----------
+gh pr create --base main --title "..." --body "..."
+sleep 15 && gh pr checks --watch            # live status of every check of the current branch's PR
+gh pr checks <number>
+gh pr list                                  # open pull requests (Dependabot's too)
+gh pr view <number> --web                   # only if you really want the browser
+gh pr update-branch <number>                # bring the branch up to date with main (required by the ruleset)
+gh pr merge <number> --squash --delete-branch
+
+# ---------- workflow runs ----------
+gh run list --limit 10                      # workflow, branch, event (push / pull_request / dynamic), result
+gh run list --workflow terraform-apply.yml --limit 3
+gh run list --workflow "Dependabot Updates" --limit 4
+gh run watch <run-id>                       # follow a running run
+gh run view <run-id> --log-failed           # only the logs of the failed steps
+gh run rerun <run-id> --failed              # re-run only the failed jobs
+gh workflow run terraform-apply.yml         # manual run (workflow_dispatch)
+gh workflow run ecr-push.yml -f app=backend
+
+# ---------- approvals of the production environment ----------
+gh api "repos/<owner>/<repo>/actions/runs/<run-id>/pending_deployments"   # what waits for approval
+# approve: in the run's page, or with the API (environment id from the call above):
+gh api -X POST "repos/<owner>/<repo>/actions/runs/<run-id>/pending_deployments" \
+  -F "environment_ids[]=<environment-id>" -f state=approved -f comment="reviewed"
+
+# ---------- variables and secrets ----------
+gh variable list
+gh variable set CI_AWS_ENABLED --body true
+gh secret list
+gh secret list --env production
+gh secret set INFRA_TFVARS < terraform/infra/terraform.tfvars              # value from a file (stdin)
+gh secret set AWS_ROLE_APPLY_ARN --env production --body "<arn>"
+
+# ---------- repository settings ----------
+./scripts/github-setup.sh                   # idempotent: security, token, ruleset, environment, variables
+gh api "repos/<owner>/<repo>/rulesets" --jq '.[] | {id, name, enforcement}'
+gh api "repos/<owner>/<repo>/environments/production" --jq '{can_admins_bypass, deployment_branch_policy}'
+
+# ---------- linters, locally ----------
+actionlint
+GH_TOKEN=$(gh auth token) pipx run zizmor .github/workflows
+GH_TOKEN=$(gh auth token) pipx run zizmor --persona=auditor .github/workflows
+shellcheck scripts/*.sh                     # sudo apt install shellcheck
+
+# ---------- pins that Dependabot does not update ----------
+curl -s "https://hub.docker.com/v2/repositories/rhysd/actionlint/tags/?page_size=5" \
+  | jq -r '.results[] | "\(.name)  \(.digest)"'
+```
