@@ -1,0 +1,106 @@
+# Checks on every pull request to main. This part needs NO AWS access.
+# The plan job (AWS, read-only role) is added in the next step.
+name: terraform-pr
+
+on:
+  pull_request:
+    branches: [main]
+    # No `paths:` filter on purpose: these checks will be REQUIRED by the ruleset, and a required
+    # check that never starts (e.g. on a README-only PR) would block the PR forever.
+
+# No token rights by default; every job asks only for what it needs
+permissions: {}
+
+# A new push to the same PR cancels the old, now useless run
+concurrency:
+  group: terraform-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: 1.16.4 # the same as locally
+  HELM_VERSION: v3.22.1
+
+jobs:
+  # ---------- Terraform: formatting and validation of every root (modules are validated through them) ----------
+  terraform-checks:
+    name: terraform-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # do not leave the token in .git/config for the later steps
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false # plain terraform output, no wrapper script
+
+      # Cheapest check first (fail fast)
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff terraform
+
+      # -backend=false: no state access needed for validate, so no AWS credentials either
+      - name: terraform validate (every root)
+        run: |
+          for root in bootstrap infra platform; do
+            echo "::group::terraform/$root"
+            terraform -chdir="terraform/$root" init -backend=false -input=false
+            terraform -chdir="terraform/$root" validate
+            echo "::endgroup::"
+          done
+
+  # ---------- Our own Helm charts (Karpenter NodePool, Gateway): rendered without a cluster ----------
+  helm-charts:
+    name: helm-charts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # Every folder with a Chart.yaml under terraform/ is one of our charts
+      - name: helm lint + template
+        run: |
+          find terraform -name Chart.yaml -not -path '*/.terraform/*' -print0 |
+            while IFS= read -r -d '' chart_file; do
+              chart=$(dirname "$chart_file")
+              echo "::group::$chart"
+              helm lint "$chart"
+              helm template test "$chart" > /dev/null # renders every template: catches broken {{ }}
+              echo "::endgroup::"
+            done
+
+  # ---------- The workflows themselves: syntax (actionlint) and security (zizmor) ----------
+  workflow-lint:
+    name: workflow-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Syntax, expressions, unknown keys, shell problems in run: blocks.
+      # A Docker image pinned by digest; Dependabot may not update it: check by hand (like the Helm charts).
+      - name: actionlint
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
+        with:
+          args: -color
+
+      # Security: template injection, unpinned actions, too wide permissions, credential leaks
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false # no SARIF upload (would need security-events: write): fail with annotations instead
