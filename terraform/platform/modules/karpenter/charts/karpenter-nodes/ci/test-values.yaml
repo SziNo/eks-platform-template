@@ -1,0 +1,12 @@
+# Test values for CI only (helm lint / helm template in .github/workflows/terraform-pr.yml).
+# The real values come from Terraform (modules/karpenter/helm.tf); values.yaml stays empty on purpose.
+# Example values in the format helm.tf produces (like terraform.tfvars.example).
+clusterName: my-project-eks
+nodeRoleName: my-project-eks-karpenter-node
+amiAlias: bottlerocket@latest
+dataVolumeSize: 20Gi
+nodePool:
+  capacityTypes: [spot, on-demand]
+  instanceCategories: [c, m, t]
+  cpuLimit: "16"
+  memoryLimit: 64Gi

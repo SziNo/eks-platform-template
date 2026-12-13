@@ -1,0 +1,53 @@
+# Dependabot: opens pull requests when a dependency has a newer version.
+# Docs: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# NOT covered here: Helm chart versions (LB controller, Karpenter, Envoy Gateway). They are in the
+# git-ignored terraform.tfvars, so check them by hand: helm search repo / helm show chart.
+version: 2
+
+updates:
+  # GitHub Actions: the workflows pin every action to a full commit SHA with the version in a comment,
+  # e.g. actions/checkout@<sha> # v5.0.0. Dependabot updates the SHA and the comment together.
+  - package-ecosystem: github-actions
+    directory: / # means .github/workflows/
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Budapest
+    cooldown:
+      default-days: 7 # wait a week after a release (a hijacked release is usually pulled by then)
+    groups:
+      github-actions: # all action updates in ONE pull request
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  # Terraform providers: updates the .terraform.lock.hcl of each ROOT.
+  # Modules are not listed: they only set a minimum (>= 6.0), the roots pin the version.
+  - package-ecosystem: terraform
+    directories:
+      - /terraform/bootstrap
+      - /terraform/infra
+      - /terraform/platform
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Budapest
+    cooldown:
+      default-days: 7
+    groups:
+      terraform-providers: # aws, helm, kubernetes in ONE pull request
+        patterns: ["*"]
+    commit-message:
+      prefix: terraform
+
+  # Container images: add this when the project has a Dockerfile (apps/ is empty in the template).
+  # - package-ecosystem: docker
+  #   directories:
+  #     - /apps/<app>
+  #   schedule:
+  #     interval: weekly
+  #   cooldown:
+  #     default-days: 7

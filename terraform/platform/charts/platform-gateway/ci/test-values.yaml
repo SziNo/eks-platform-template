@@ -1,0 +1,7 @@
+# Test values for CI only (helm lint / helm template in .github/workflows/terraform-pr.yml).
+# The real values come from Terraform (terraform/platform/gateway.tf); values.yaml stays empty on purpose.
+gatewayName: public
+scheme: internet-facing
+allowedRoutesLabel:
+  key: gateway-access
+  value: "true"

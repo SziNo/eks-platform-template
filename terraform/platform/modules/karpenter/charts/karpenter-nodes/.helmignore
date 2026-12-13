@@ -1,0 +1,5 @@
+# Files Helm leaves out when it packages or installs this chart (like .gitignore).
+
+# ci/: test values for helm lint / helm template in CI, not part of the chart.
+
+ci/
