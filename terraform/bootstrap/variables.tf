@@ -10,6 +10,16 @@ variable "project_name" {
   }
 }
 
+variable "owner" {
+  description = "Who owns these resources: a short handle (not an e-mail). The Owner tag on every resource, next to Project; in a shared AWS account it tells whose they are."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,31}$", var.owner))
+    error_message = "owner must be 2-32 chars: lowercase letters, digits and hyphens, starting with a letter (a short handle, not an e-mail)."
+  }
+}
+
 variable "region" {
   description = "AWS region for the state bucket (and for the whole project)."
   type        = string

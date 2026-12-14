@@ -4,6 +4,8 @@ clusterName: ""
 nodeRoleName: ""
 amiAlias: ""
 dataVolumeSize: ""
+# Extra tags on the instances (Project, Owner); optional, so no `required` in the template
+tags: {}
 nodePool:
   capacityTypes: []
   instanceCategories: []

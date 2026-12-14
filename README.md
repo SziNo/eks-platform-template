@@ -121,18 +121,19 @@ done
 
 Every value is explained in the `.example` files. The ones that are different for everyone:
 
-| Value                          | Where                                 | How to get it                                                                                                                                           |
-| ------------------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project_name`, `region`       | all three tfvars                      | your choice; must be the same everywhere (`apply-all.sh` checks it). Lowercase, short: it prefixes resource names                                       |
-| `public_access_cidrs`          | `terraform/infra/terraform.tfvars`    | your public IP as `/32`: `curl -s https://checkip.amazonaws.com`. The EKS API accepts only this (`apply-all.sh` checks it)                              |
-| `cluster_admin_principal_arns` | `terraform/infra/terraform.tfvars`    | `aws sts get-caller-identity --query Arn --output text`. SSO: use the role ARN **without** the `aws-reserved/sso.amazonaws.com/...` path                |
-| `kubernetes_version`           | `terraform/infra/terraform.tfvars`    | a version in standard support: ``aws eks describe-cluster-versions --query 'clusterVersions[?versionStatus==`STANDARD_SUPPORT`].clusterVersion'``       |
-| `github_repo`                  | `terraform/infra/terraform.tfvars`    | YOUR new repo, `owner/repo`: the CI roles trust only this repo                                                                                          |
-| `create_github_oidc_provider`  | `terraform/infra/terraform.tfvars`    | one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers`. Listed `token.actions.githubusercontent.com` → `false`, else `true` |
-| `state_bucket_name`            | `terraform/infra/terraform.tfvars`    | `<project_name>-tfstate-<account_id>-<region>`; account ID: `aws sts get-caller-identity --query Account --output text`                                 |
-| `ecr_repositories`             | `terraform/infra/terraform.tfvars`    | one per container image, e.g. `["backend", "frontend"]`; a test run: `["app"]`                                                                          |
-| `ecr_force_delete`             | `terraform/infra/terraform.tfvars`    | `true` for short-lived test environments (teardown deletes the images too)                                                                              |
-| `cluster_name`                 | `terraform/platform/terraform.tfvars` | `<project_name>-eks`                                                                                                                                    |
+| Value                          | Where                                 | How to get it                                                                                                                                                                                                               |
+| ------------------------------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project_name`, `region`       | all three tfvars                      | your choice; must be the same everywhere (`apply-all.sh` checks it). Lowercase, short: it prefixes resource names                                                                                                           |
+| `owner`                        | all three tfvars                      | a short handle (not an e-mail), the same everywhere: the `Owner` tag on every resource, also on what the controllers create (Karpenter instances, load balancers, volumes). In a shared AWS account it shows whose they are |
+| `public_access_cidrs`          | `terraform/infra/terraform.tfvars`    | your public IP as `/32`: `curl -s https://checkip.amazonaws.com`. The EKS API accepts only this (`apply-all.sh` checks it)                                                                                                  |
+| `cluster_admin_principal_arns` | `terraform/infra/terraform.tfvars`    | `aws sts get-caller-identity --query Arn --output text`. SSO: use the role ARN **without** the `aws-reserved/sso.amazonaws.com/...` path                                                                                    |
+| `kubernetes_version`           | `terraform/infra/terraform.tfvars`    | a version in standard support: ``aws eks describe-cluster-versions --query 'clusterVersions[?versionStatus==`STANDARD_SUPPORT`].clusterVersion'``                                                                           |
+| `github_repo`                  | `terraform/infra/terraform.tfvars`    | YOUR new repo, `owner/repo`: the CI roles trust only this repo                                                                                                                                                              |
+| `create_github_oidc_provider`  | `terraform/infra/terraform.tfvars`    | one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers`. Listed `token.actions.githubusercontent.com` → `false`, else `true`                                                                     |
+| `state_bucket_name`            | `terraform/infra/terraform.tfvars`    | `<project_name>-tfstate-<account_id>-<region>`; account ID: `aws sts get-caller-identity --query Account --output text`                                                                                                     |
+| `ecr_repositories`             | `terraform/infra/terraform.tfvars`    | one per container image, e.g. `["backend", "frontend"]`; a test run: `["app"]`                                                                                                                                              |
+| `ecr_force_delete`             | `terraform/infra/terraform.tfvars`    | `true` for short-lived test environments (teardown deletes the images too)                                                                                                                                                  |
+| `cluster_name`                 | `terraform/platform/terraform.tfvars` | `<project_name>-eks`                                                                                                                                                                                                        |
 
 `backend.hcl` is written by `apply-all.sh`: nothing to copy.
 
@@ -163,14 +164,14 @@ From now on `main` accepts changes only through pull requests: commit on a branc
 ./scripts/apply-all.sh
 ```
 
-| Phase          | What happens                                                                                                                                    | Time     |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| checks         | tools, the three tfvars, same project and region, your IP, your identity; then the cost warning: `y` to go on                                   | seconds  |
-| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                          | ~1 min   |
-| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes | ~20 min  |
-| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                  | ~1 min   |
-| platform       | LB controller, Karpenter, Envoy Gateway, gp3: plan → `y` → apply; waits for the components                                                      | ~5-8 min |
-| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                          |          |
+| Phase          | What happens                                                                                                                                                                           | Time     |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| checks         | tools, the three tfvars, same project, owner and region, your IP, your identity, free Elastic IPs for the NAT gateways, the CI copy of the tfvars; then the cost warning: `y` to go on | seconds  |
+| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                                                                 | ~1 min   |
+| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes                                        | ~20 min  |
+| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                                                         | ~1 min   |
+| platform       | LB controller, Karpenter, Envoy Gateway, gp3: plan → `y` → apply; waits for the components                                                                                             | ~5-8 min |
+| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                                                                 |          |
 
 Read each plan before you type `y`: Enter alone means NO. If something fails, fix it and run the script again:
 what already exists is not created twice.

@@ -43,5 +43,10 @@ spec:
         encrypted: true
         deleteOnTermination: true
 
+  # On the instances, their volumes and launch templates. Project and Owner (from Terraform): the provider's
+  # default_tags never reach what Karpenter creates, and teardown.sh / the cost reports look for these tags.
   tags:
     Name: {{ printf "%s-karpenter" .Values.clusterName | quote }}
+    {{- range $key, $value := .Values.tags }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}

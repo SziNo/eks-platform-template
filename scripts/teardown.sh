@@ -30,6 +30,7 @@ require_tools terraform aws kubectl jq git
 require_aws
 
 project=$(tfvar "$BOOTSTRAP/terraform.tfvars" project_name)
+owner=$(tfvar "$BOOTSTRAP/terraform.tfvars" owner)
 region=$(tfvar "$BOOTSTRAP/terraform.tfvars" region)
 account=$(aws sts get-caller-identity --query Account --output text)
 cluster=$(tf infra output -raw cluster_name 2> /dev/null || echo "$project-eks") # infra main.tf: <project>-eks
@@ -113,10 +114,12 @@ lbs=$(aws resourcegroupstaggingapi get-resources --region "$region" \
 [ -z "$lbs" ] || fail "load balancers of the LB controller are still there (delete them, then run this again): $lbs"
 instances=$(karpenter_instances)
 [ -z "$instances" ] || fail "Karpenter instances are still running (terminate them, then run this again): $instances"
+# Only OUR volumes (the EBS CSI driver puts Project and Owner on them, see the addon settings), so in a
+# shared AWS account nobody else's volumes are listed
 volumes=$(aws ec2 describe-volumes --region "$region" \
-  --filters "Name=tag:ebs.csi.aws.com/cluster,Values=true" "Name=status,Values=available" \
+  --filters "Name=tag:Project,Values=$project" "Name=tag:Owner,Values=$owner" "Name=status,Values=available" \
   --query 'Volumes[].VolumeId' --output text)
-[ -z "$volumes" ] || warn "unattached EBS CSI volumes (billed, check and delete them): $volumes"
+[ -z "$volumes" ] || warn "unattached volumes of $project (billed, check and delete them): $volumes"
 info "no load balancers, no Karpenter instances"
 
 # ---------- 6. infra ----------
@@ -168,9 +171,9 @@ info "backend.hcl stays: the bucket name is deterministic, the next apply-all.sh
 info "Before a local plan: terraform init -reconfigure (in terraform/infra or terraform/platform)."
 
 # ---------- 9. Report ----------
-log "9. Anything still tagged Project=$project in $region"
+log "9. Anything still tagged Project=$project, Owner=$owner in $region"
 left=$(aws resourcegroupstaggingapi get-resources --region "$region" \
-  --tag-filters "Key=Project,Values=$project" \
+  --tag-filters "Key=Project,Values=$project" "Key=Owner,Values=$owner" \
   --query 'ResourceTagMappingList[].ResourceARN' --output text)
 if [ -z "$left" ]; then
   info "nothing"

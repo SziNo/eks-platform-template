@@ -73,6 +73,13 @@ resource "aws_eks_addon" "after_compute" {
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 
+  # Only the EBS CSI driver gets settings: our tags on every volume it creates for a PVC. The provider's
+  # default_tags never reach these volumes (the driver creates them, not Terraform). With the tags,
+  # teardown.sh finds OUR leftover volumes, also in a shared AWS account.
+  configuration_values = each.key == "aws-ebs-csi-driver" ? jsonencode({
+    controller = { extraVolumeTags = var.resource_tags }
+  }) : null
+
   dynamic "pod_identity_association" {
     for_each = each.value.pod_role == null ? [] : [each.value.pod_role]
 
