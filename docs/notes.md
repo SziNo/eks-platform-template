@@ -1107,6 +1107,9 @@ Used twice: `karpenter-nodes` (EC2NodeClass + NodePool) and `platform-gateway` (
 
 ### Default gp3 StorageClass
 
+_Live test 1:_ this was the plan, but `storage.tf` stayed empty until the live test found it (PR #11). See
+"Live test 1", problem 2.
+
 - The EBS CSI driver creates no StorageClass. A PVC without `storageClassName` gets the **default** one.
 - `WaitForFirstConsumer`: an EBS volume lives in ONE AZ; it is created only when the pod is scheduled, in that pod's AZ.
 - `reclaim_policy = "Delete"` (chosen for the template / test): deleting the PVC deletes the volume, nothing orphaned.
@@ -1120,9 +1123,12 @@ fewer components, but a newer feature and tied to AWS. Envoy Gateway (CNCF) show
 an IAM role**: it only gets RBAC, and the LB Controller does the AWS work (md 13.5).
 
 ```text
-internet → NLB (created by the LB Controller) → Envoy proxy pods (namespace gateway)
+internet → NLB (created by the LB Controller) → Envoy proxy pods (namespace envoy-gateway-system)
          → HTTPRoutes in project namespaces (only with label gateway-access=true) → app Services
 ```
+
+_Corrected after live test 1:_ the first version said the proxy runs in `gateway`. Only the `Gateway` object is
+there; Envoy Gateway runs the proxy (Deployment + LoadBalancer Service) in its own namespace, `envoy-gateway-system`.
 
 | Object         | Owner                     | Says                                                                                    |
 | -------------- | ------------------------- | --------------------------------------------------------------------------------------- |
@@ -1616,6 +1622,10 @@ job runs, so every workflow must match its role exactly:
 | terraform-apply | `environment: production`                              | `repo:<owner>/<repo>:environment:production` | without it: `ref:refs/heads/main` -> refused  |
 | ecr-push        | push to main or a manual run from main, NO environment | `repo:<owner>/<repo>:ref:refs/heads/main`    | another branch -> refused                     |
 
+_Live test 1:_ with GitHub's immutable subject (the default for new repos) the prefix is
+`repo:<owner>@<owner id>/<repo>@<repo id>`, not `repo:<owner>/<repo>`. The trust policies now take it from
+`github_oidc_subject_prefix`. See "Live test 1", problem 1.
+
 **The real lock on the admin role is the environment's settings, not only the trust policy.** Any branch could
 write a workflow with `environment: production`. What stops it: deployment branches = `main` only, a required
 reviewer, and no admin bypass (`scripts/github-setup.sh`).
@@ -2032,6 +2042,9 @@ teardown) a plan needs a local backend: `backend_override.tf` (git-ignored), fro
 | 8    | local: kubeconfig entries, override copied back                                                               | ready for local plans and the next run                                                                                                                                                                     |
 | 9    | report: anything still tagged `Project=<project>`                                                             | the tagging API can list a deleted resource for a while: check those in the console                                                                                                                        |
 
+_Updated after live test 1:_ a Gateway step (4) and a security group cleanup (6) were added, and the report (10)
+now checks what still costs money. The order is now 10 steps; see "Live test 1", problem 3.
+
 **The state bucket and `prevent_destroy`.** `prevent_destroy` cannot take a variable, and the code must not be edited
 for a teardown. Terraform **override files can change lifecycle arguments**, so the script writes a temporary
 `terraform/bootstrap/zz_teardown_override.tf` (git-ignored: `*_override.tf`):
@@ -2150,6 +2163,8 @@ skipped. It tests the path (OIDC, roles, secrets, approval), not a change.
 
 ### Checked, not run yet
 
+_Run in live test 1 (2026-12-14): see the next chapter._
+
 `bash -n` (syntax) and shellcheck are clean on every script; the helpers of `common.sh` were tested on their own.
 `github-setup.sh` needs no AWS: run it once after the refactor (expected: `updated`, `already there`).
 `apply-all.sh`, `github-ci-secrets.sh`, `smoke-test.sh` and `teardown.sh` run for the first time in the live hour.
@@ -2167,3 +2182,230 @@ skipped. It tests the path (OIDC, roles, secrets, approval), not a change.
 bash -n scripts/*.sh scripts/lib/common.sh     # syntax only, runs nothing
 shellcheck -x scripts/*.sh scripts/lib/common.sh   # -x: follow the `source` of common.sh
 ```
+
+## Before the first live run: a shared AWS account
+
+### The situation
+
+The account I use is not mine alone: a learning account in an AWS Organization, managed by another account, with
+more than a dozen IAM users. Others work mostly in another region; this template runs in its own region on purpose.
+**Design principle:** the template must work in an own account AND in a shared one inside an organization.
+
+What is shared even with separate regions:
+
+| Shared                     | Why it matters                                                                  | How the template handles it                                                               |
+| -------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| IAM (roles, policies)      | IAM is global: a name clash is a failed apply                                   | every name starts with `<project_name>`                                                   |
+| the GitHub OIDC provider   | ONE per account for `token.actions.githubusercontent.com`; maybe someone else's | `create_github_oidc_provider = false`: looked up, never deleted by our destroy            |
+| S3 bucket names            | global across ALL accounts                                                      | `<project>-tfstate-<account>-<region>`                                                    |
+| service quotas             | per account and region: e.g. 5 Elastic IPs by default, used by everyone         | `apply-all.sh` checks the free Elastic IPs before the apply                               |
+| the bill                   | one bill for everyone                                                           | an `Owner` tag on everything (below); a budget for the whole account would watch everyone |
+| "which resource is whose?" | a leftover check by type would list other people's resources too                | `teardown.sh` filters by `Project` AND `Owner`                                            |
+
+Checked before the run, read-only: the IAM policy simulator (`aws iam simulate-principal-policy`) for every action
+the roots need (EKS, EC2 VPC/NAT/EIP/RunInstances, ELB, IAM incl. `PassRole` and the OIDC provider, S3, ECR, SQS,
+EventBridge, logs): all allowed, also by the organization's SCPs. `ec2 run-instances --dry-run` for the instance
+types. In the region: only the default VPC, no cluster, 0 of 5 Elastic IPs used.
+
+### Decisions
+
+| Decision                        | Chosen                                                                                                                      | Alternatives and why not                                                                                              |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Who owns a resource             | an `owner` variable (a short handle, validated: no e-mail) → `Owner` tag next to `Project`                                  | `Project` alone: two people could pick the same project name; an e-mail: personal data in every tag                   |
+| Tags on what controllers create | `resource_tags = {Project, Owner}` passed to every controller (table below)                                                 | `default_tags` only: they never reach what a controller creates through its own AWS calls                             |
+| Elastic IPs                     | `apply-all.sh`: free = quota − used + ours; stop if less than the NAT gateways need                                         | no check: the apply fails after ~10 minutes with half the network created                                             |
+| The CI copy of the tfvars       | `github-ci-secrets.sh` stores a SHA-256 of the file (`INFRA_TFVARS_SHA256`); `apply-all.sh` warns if the local file differs | upload on every `apply-all.sh`: updating CI should be a deliberate step; no check: CI plans with old values unnoticed |
+| Images in the smoke test        | pinned by digest (`image:tag@sha256:…`)                                                                                     | a tag only: a tag can be moved to another image                                                                       |
+| A budget for the account        | not now (phase 8: a tag-based cost guardian)                                                                                | an account budget: in a shared account it watches everyone's spending                                                 |
+
+**Who tags what.** `default_tags` in the provider reach only what Terraform itself creates. Everything else needs
+the tags passed explicitly:
+
+| Created by                         | What                               | How it gets `Project` + `Owner`                         | Checked in live test 1          |
+| ---------------------------------- | ---------------------------------- | ------------------------------------------------------- | ------------------------------- |
+| Terraform                          | VPC, EKS, IAM, S3, ECR, NAT, …     | provider `default_tags`                                 | ✅ tagging API                  |
+| LB Controller                      | NLB, listener, target group, SGs   | Helm value `defaultTags`                                | ✅ tagging API                  |
+| Karpenter                          | EC2 instances and their volumes    | `EC2NodeClass.spec.tags` (karpenter-nodes chart)        | ✅ a terminated instance's tags |
+| EBS CSI driver                     | the volumes of PVCs                | addon configuration `controller.extraVolumeTags`        | ✅ CloudTrail `CreateVolume`    |
+| the managed node group (EKS + ASG) | the system nodes and their volumes | launch template `tag_specifications` (instance, volume) | ❌ missing → fixed in PR #12    |
+
+`helm show values <chart> | grep defaultTags` and `aws eks describe-addon-configuration … | jq` show whether a setting
+exists in the used version, before any apply.
+
+## Live test 1 (2026-12-14)
+
+The first run of the whole lifecycle in AWS: `apply-all.sh` → CI → `smoke-test.sh` → `teardown.sh`, the same day.
+Everything was logged with `script -a ~/live-run-<date>.log` (outside the repo: it holds account IDs and my IP).
+
+### Steps
+
+| Step                       | Command                                                        | What it checks                                                      | Result                                                                                                        |
+| -------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| pre-flight                 | `git status`, tfvars, IP, `ls` state, AWS lists                | clean main, same project/owner/region, IP, local mode, no leftovers | ✅                                                                                                            |
+| bootstrap                  | `apply-all.sh`                                                 | the state bucket                                                    | ✅ 6 added                                                                                                    |
+| infra                      | `apply-all.sh`                                                 | VPC, EKS, node group, addons, ECR, CI roles                         | ✅ 54 added, 13m23s; 2 Bottlerocket nodes `Ready`                                                             |
+| GitHub CI connected        | `apply-all.sh` → `github-ci-secrets.sh`                        | secrets, variables, `CI_AWS_ENABLED=true`                           | ✅ repository + `production` environment secrets                                                              |
+| platform                   | `apply-all.sh`                                                 | LB Controller, Karpenter, Envoy Gateway                             | ✅ 39 added; whole `apply-all.sh` 17m57s; no failing pod; Gateway address printed                             |
+| Envoy namespace, tags      | `kubectl get deploy,svc -A -l …`, tagging API                  | where the proxy runs; which resources carry `Owner`                 | ✅ `envoy-gateway-system`; ❌ the system nodes untagged (problem 4)                                           |
+| CI plan (PR, comment only) | `gh pr checks --watch`                                         | the plan role through OIDC                                          | ❌ `Not authorized to perform sts:AssumeRoleWithWebIdentity` (problem 1) → fixed live → ✅ `No changes`, 32 s |
+| CI apply (after the merge) | approve `production`, `gh run watch`                           | the apply role, the environment approval                            | ✅ 29 s; the apply step skipped (no changes)                                                                  |
+| smoke test                 | `smoke-test.sh`                                                | 5 tests                                                             | ❌ storage: PVC `Pending` (problem 2); the other 5 checks ✅; Karpenter launched a `t8i.small`; 5m32s         |
+| fix, smoke test again      | `terraform apply` (platform), `smoke-test.sh --skip-karpenter` | the gp3 default StorageClass                                        | ✅ 1 added; 5/5 PASS, 24 s                                                                                    |
+| EBS volume tags            | CloudTrail `lookup-events` `CreateVolume`                      | `extraVolumeTags` (the volume was already deleted)                  | ✅ `Owner`, `Project` on the PVC volume                                                                       |
+| teardown                   | `teardown.sh`                                                  | everything deleted, nothing billed left                             | ✅ 21m42s, but the VPC delete waited ~12 min for two security groups (problem 3)                              |
+| after the teardown         | `describe-*` per resource type (below)                         | instances, volumes, NAT, EIPs, ENIs, subnets, VPC, cluster, bucket  | ✅ instances `terminated`, NAT `deleted`, the rest gone                                                       |
+
+The environment ran about 1.5 hours. The cost comes from Cost Explorer a day later (it lags 24-48 hours), then
+`COST_PER_HOUR_USD` in `apply-all.sh` gets the real number.
+
+### Problem 1: the CI could not assume its role (GitHub's immutable OIDC subject)
+
+- **Symptom:** the `terraform-plan` job, at `configure-aws-credentials`: `Could not assume role with OIDC: Not
+authorized to perform sts:AssumeRoleWithWebIdentity`, 12 retries.
+- **Checked (read-only):** the role's trust policy (`aws iam get-role … AssumeRolePolicyDocument`), the provider's
+  audience (`aws iam get-open-id-connect-provider`), and the repo's subject format:
+  `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`.
+- **Cause:** the repo had `"use_immutable_subject": true`. Then the token's `sub` is
+  `repo:<owner>@<owner id>/<repo>@<repo id>:pull_request`, the role expected `repo:<owner>/<repo>:pull_request`, and
+  `StringEquals` refused it. The ids do not change when a repo is renamed or deleted and recreated with the same
+  name, so a new repo with an old name cannot get in. That is the security reason, and why it is the default now.
+- **Fix (PR #10):** `github_repo` replaced by `github_oidc_subject_prefix`: exactly what GitHub sends, without the
+  situation part. The module adds `:pull_request`, `:environment:production`, `:ref:refs/heads/main`. Validation:
+  `repo:owner/repo` or `repo:owner@123/repo@456`. `apply-all.sh` compares the tfvars value with the `gh api` answer
+  and stops if they differ. Applied live (`3 to change`: the trust policies), `github-ci-secrets.sh` again (the
+  tfvars changed), then the PR's plan ran.
+- **Lesson:** a value the CLOUD side decides (here GitHub's token format) is checked against the source, not
+  assumed. One variable for one fact: the old `github_repo` and a new prefix could drift apart.
+
+Example (documentation values):
+
+```text
+the role expected:  repo:my-org/my-repo:pull_request
+GitHub sent:        repo:my-org@123456/my-repo@987654321:pull_request
+```
+
+### Problem 2: a PVC stayed `Pending` ("no storage class is set")
+
+- **Symptom:** smoke test 3: `storage probe did not succeed`; `kubectl describe pvc`: `FailedBinding … no persistent
+volumes available for this claim and no storage class is set`; the PVC's StorageClass empty.
+- **Checked:** `kubectl get storageclass`: only `gp2` (in-tree `kubernetes.io/aws-ebs`), NOT the default.
+  `git log -S gp3 -- terraform/platform` and `wc -l storage.tf`: the file was empty since the start.
+- **Cause:** phase 5 planned and documented a default gp3 StorageClass, the file was created, the code never
+  written. Older EKS versions marked `gp2` as default, so it would not have shown; newer ones do not.
+- **Fix (PR #11):** `storage.tf`: `kubernetes_storage_class_v1 "gp3"`, default annotation, `ebs.csi.aws.com`,
+  `type = gp3`, `encrypted = true`, `WaitForFirstConsumer`, `Delete`, volume expansion on. Applied live (1 added),
+  smoke test 5/5.
+- **Lesson:** documentation (notes, README, script messages) can claim what the code does not do; only a run proves
+  it. A test that uses the DEFAULT (no `storageClassName`) found it; a test naming `gp3` would have failed
+  differently, but also failed.
+- Good to know: Kubernetes assigns a default StorageClass that appears later to PVCs still waiting without one
+  (retroactive default, GA since 1.28).
+
+### Problem 3: the VPC delete waited for two security groups
+
+- **Symptom:** the teardown's `infra` destroy: `aws_vpc … Still destroying` for ~12 minutes.
+- **Checked (read-only):** `describe-security-groups --filters Name=vpc-id,…`: two left, both created by the LB
+  Controller: `k8s-<namespace>-<service>-…` (the NLB's managed SG) and `k8s-traffic-<cluster>-…` (the shared backend
+  SG between the nodes and every load balancer of the controller). No network interfaces, no subnets left.
+- **Cause:** the controller deletes the security groups a little AFTER the NLB (when its network interfaces are
+  released). The platform destroy removed the controller right after the NLB, so nobody cleaned them up. A VPC with
+  a security group in it cannot be deleted, and Terraform retries until its timeout.
+- **Fix now:** deleted by hand (`aws ec2 delete-security-group`, they were ours: our cluster's tag, our VPC,
+  attached to nothing); the destroy went on at once.
+- **Fix in the template (PR #12):** `teardown.sh` step 4 deletes the Gateways while the LB Controller still runs (not
+  the Service: Envoy would recreate it) and waits until the load balancers and every security group tagged
+  `elbv2.k8s.aws/cluster=<cluster>` are gone. Step 6 deletes any that are still left (after an interrupted run) and
+  stops with a clear message if one is still in use. The controller's load balancers are found with
+  `elbv2 describe-load-balancers` + `describe-tags`, not the tagging API: that one lists deleted resources for
+  minutes, and a wait loop on it would never end.
+- **Lesson:** "delete what a controller created while the controller still runs" includes what it deletes LAST.
+  Wait for the result, not for the command.
+
+### Problem 4: the system nodes had no `Project` / `Owner` tag
+
+- **Symptom:** the tagging API listed no `ec2:instance` and no `ec2:volume`; `describe-instances` by
+  `eks:cluster-name`: both system nodes without the two tags.
+- **Cause:** the launch template got `default_tags`, but the instances and volumes the node group launches from it
+  only get what is in its `tag_specifications` (there: only `Name`).
+- **Fix (PR #12):** `tag_specifications` for `instance` (`merge(resource_tags, {Name})`) and `volume`. The teardown
+  report also searches by `eks:cluster-name` (EKS puts it on every node), so untagged nodes are found anyway.
+- **Not dangerous here:** the destroy deletes the node group, its Auto Scaling group terminates the instances, the
+  volumes have `delete_on_termination`. The tags are for finding and for the bill, not for deleting.
+
+### Small findings
+
+- **The CI plan summary** had an empty code block under `No changes`: the block is printed only if there are
+  changes now, and `jq` reads `.resource_changes[]?` (no error when the list is missing). PR #12; not seen live yet:
+  after the teardown the CI is off.
+- **A platform-only PR does not start the apply workflow:** a PR that only touches `terraform/platform` does not
+  start `terraform-apply` (it watches the infra root): nothing to approve.
+- **Karpenter picked a `t8i.small`** (on-demand): the NodePool allows instance families by requirements, not a fixed
+  type, so new generations show up by themselves.
+
+### Working in the terminal: lessons of the day
+
+| What happened                                                                                  | Why                                                                                                                   | Lesson                                                                                                     |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `script -a log` and `date; time ./scripts/apply-all.sh` pasted together: only `script` started | `script` starts a NEW shell on a new pseudo-terminal; the other pasted lines were still in the input of the OLD shell | type the `script` line alone, the next command at the new prompt. Check: `ps -o comm= -p $PPID` → `script` |
+| hours later, `exit` closed `script`, and the "lost" `apply-all.sh` started in the outer shell  | the lines were not lost: they waited in the outer shell's input and ran when it got control back                      | dangerous with `apply-all.sh` or `teardown.sh`; here the `[y/N]` question stopped it (Enter = no)          |
+| a folder copied in the IDE with "replace": the other scripts were gone                         | "replace" replaces the whole folder, "merge" only the files                                                           | bring back deleted files: `git ls-files --deleted -z \| xargs -0 git restore --`                           |
+| after `unzip` the commit showed `mode change 100755 => 100644`                                 | the zip did not keep the executable bit                                                                               | look at the commit output; `chmod +x`, commit again; `git diff --summary` before committing                |
+| a README from outside: every table showed as changed                                           | the repo's README is formatted by Prettier (aligned table columns)                                                    | `npx prettier --write README.md` before the diff                                                           |
+| `terraform fmt -check` failed on a new file                                                    | `fmt` aligns `=` only among one-line attributes; a multi-line map (`annotations = {`) is not part of the group        | let `terraform fmt <file>` decide, do not align by hand                                                    |
+
+### Still to verify on the next live run
+
+- `teardown.sh` step 4: the Gateway goes, the LB Controller deletes the NLB and BOTH security groups, the VPC delete
+  does not wait.
+- The system nodes and their volumes carry `Project` and `Owner`.
+- The CI plan summary without an empty block.
+- `ecr-push.yml` with the new subject format (only plan and apply were run).
+
+### Useful commands (live test)
+
+```bash
+# log a whole session (type it ALONE, then the next command)
+script -a ~/live-run-$(date +%F).log          # ... exit
+
+# where the Envoy proxy runs
+kubectl get deploy,svc -A -l gateway.envoyproxy.io/owning-gateway-name=public
+
+# everything with our Owner tag, counted by service:type
+aws resourcegroupstaggingapi get-resources --region <region> --tag-filters Key=Owner,Values=<owner> \
+  --query 'ResourceTagMappingList[].ResourceARN' --output text | tr '\t' '\n' \
+  | awk -F: '{split($6,a,"/"); print $3":"a[1]}' | sort | uniq -c
+
+# the tags of instances that are already terminated (visible for about an hour)
+aws ec2 describe-instances --region <region> --filters Name=tag:karpenter.sh/nodepool,Values=* \
+  --query 'Reservations[].Instances[].[InstanceId, InstanceType, State.Name, join(`,`, Tags[?Key==`Owner`].Value)]'
+
+# the tags a volume was CREATED with (the volume itself can be gone; CloudTrail lags 5-15 minutes)
+aws cloudtrail lookup-events --region <region> --lookup-attributes AttributeKey=EventName,AttributeValue=CreateVolume \
+  --start-time "$(date -u -d '-30 min' +%FT%TZ)" --query 'Events[].CloudTrailEvent' --output text \
+  | jq -r '"\(.responseElements.volumeId // "-"): " + ([.requestParameters.tagSpecificationSet.items[]?.tags[]? | "\(.key)=\(.value)"] | join(", "))'
+
+# the OIDC subject format of a repo, and what a role expects
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub
+aws iam get-role --role-name <project>-gha-plan --query 'Role.AssumeRolePolicyDocument.Statement[].Condition'
+
+# a CI run: only the failed steps; the job summary in the browser
+gh run view <run-id> --log-failed | tail -60
+gh run view <run-id> --web
+
+# what blocks a VPC delete
+aws ec2 describe-security-groups --region <region> --filters Name=vpc-id,Values=<vpc> \
+  --query 'SecurityGroups[?GroupName!=`default`].[GroupId, GroupName, Description]' --output table
+aws ec2 describe-network-interfaces --region <region> --filters Name=vpc-id,Values=<vpc> \
+  --query 'NetworkInterfaces[].[NetworkInterfaceId, Status, InterfaceType, Description]' --output table
+
+# StorageClasses and which is the default
+kubectl get storageclass
+```
+
+### For the permissions study guide (md 14.1, symptom → cause → check)
+
+| Symptom                                                       | Cause                                                                                          | Check                                                                  |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| CI: `Not authorized to perform sts:AssumeRoleWithWebIdentity` | the token's `sub` (e.g. the immutable `owner@id/repo@id` form) does not match the trust policy | `gh api …/oidc/customization/sub` vs `aws iam get-role … Condition`    |
+| PVC `Pending`: `no storage class is set`                      | no default StorageClass                                                                        | `kubectl get storageclass`                                             |
+| VPC delete hangs                                              | security groups (or ENIs) a controller created, left in the VPC                                | `describe-security-groups` / `describe-network-interfaces` by `vpc-id` |
