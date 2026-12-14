@@ -113,8 +113,8 @@ variable "ecr_force_delete" {
 }
 
 # ---------- GitHub OIDC / CI (md 10) ----------
-variable "github_repo" {
-  description = "This repository as owner/repo (the OIDC trust is limited to it). In a repo created from the template: the NEW repo."
+variable "github_oidc_subject_prefix" {
+  description = "The start of the `sub` claim in this repository's GitHub OIDC tokens, without the situation part (:pull_request ...). The CI roles trust only this repository. Get it with: gh api repos/<owner>/<repo>/actions/oidc/customization/sub (the sub_claim_prefix field). In a repo created from the template: the NEW repo."
   type        = string
 }
 

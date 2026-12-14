@@ -53,6 +53,25 @@ grep -qF "\"$my_ip/32\"" "$INFRA/terraform.tfvars" \
   || fail "your public IP $my_ip/32 is not in public_access_cidrs (terraform/infra/terraform.tfvars): update it first"
 info "public IP $my_ip/32 is allowed"
 
+# The CI roles trust only tokens whose `sub` starts with github_oidc_subject_prefix. GitHub decides the format
+# (immutable subject: repo:owner@id/repo@id), so compare it with what this repository really sends.
+oidc_prefix=$(tfvar "$INFRA/terraform.tfvars" github_oidc_subject_prefix)
+[ -n "$oidc_prefix" ] || fail "github_oidc_subject_prefix is missing from terraform/infra/terraform.tfvars"
+if command -v gh > /dev/null && gh auth status > /dev/null 2>&1; then
+  repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+  oidc_sub=$(gh api "repos/$repo/actions/oidc/customization/sub")
+  if [ "$(jq -r .use_default <<< "$oidc_sub")" != "true" ]; then
+    warn "$repo uses a custom OIDC sub template: check github_oidc_subject_prefix by hand"
+  else
+    expected=$(jq -r --arg r "$repo" '.sub_claim_prefix // ("repo:" + $r)' <<< "$oidc_sub")
+    [ "$oidc_prefix" = "$expected" ] \
+      || fail "github_oidc_subject_prefix is \"$oidc_prefix\", but $repo sends \"$expected\": the CI roles would refuse every token"
+    info "GitHub OIDC subject: $oidc_prefix"
+  fi
+else
+  info "gh is not available: github_oidc_subject_prefix is not compared with GitHub"
+fi
+
 # Elastic IPs: one per NAT gateway, and the quota (5 per region by default) is shared by the whole AWS account.
 # Ours (tag Project) do not count: on a re-run they already exist.
 nat_count=$(tfvar_raw "$INFRA/terraform.tfvars" az_count)

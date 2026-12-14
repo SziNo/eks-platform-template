@@ -55,9 +55,14 @@ ecr_repositories = ["backend", "frontend"]
 ecr_force_delete = false
 
 # ---------- GitHub OIDC / CI (md 10) ----------
-# THIS repository (in a repo created from the template: the new repo, not the template)
-github_repo        = "my-org/my-repo"
-github_environment = "production"
+# THIS repository (in a repo created from the template: the new repo, not the template), as GitHub writes it
+# into the `sub` claim of its OIDC tokens. The CI roles trust only tokens that start with it. Get it with:
+#   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq '.sub_claim_prefix // "repo:<owner>/<repo>"'
+# Immutable subject (use_immutable_subject: true, the GitHub default for new repos): name@id, e.g.
+#   "repo:my-org@123456/my-repo@987654321"  (the ids do not change when the repo is renamed or recreated)
+# Without it, only the names: "repo:my-org/my-repo". apply-all.sh compares this value with GitHub.
+github_oidc_subject_prefix = "repo:my-org@123456/my-repo@987654321"
+github_environment         = "production"
 # Only ONE GitHub OIDC provider per account. Check: aws iam list-open-id-connect-providers
 # true = none yet, create it; false = it exists (e.g. from another project), look it up.
 create_github_oidc_provider = true

@@ -33,18 +33,22 @@ locals {
 }
 
 # ---------- Three CI roles, three situations (md 10.2 "what to give CI") ----------
-# The `sub` claim of the GitHub token says WHICH repo and WHICH situation the token is for.
+# The `sub` claim of the GitHub token says WHICH repo and WHICH situation the token is for:
+# <prefix>:<situation>. The prefix is repo:owner/repo, or with GitHub's immutable subject (the default
+# for new repos) repo:owner@<owner id>/repo@<repo id>: then a renamed or deleted-and-recreated repo
+# with the same name does not get in. Live test 2026-12-14: the roles expected the old form, every
+# token was refused (Not authorized to perform sts:AssumeRoleWithWebIdentity).
 # Note: if a job uses a GitHub environment, `sub` is ...:environment:<name>, NOT the branch.
 locals {
   ci_roles = {
     plan = {
-      sub = "repo:${var.github_repo}:pull_request" # terraform plan on pull requests: read-only
+      sub = "${var.github_subject_prefix}:pull_request" # terraform plan on pull requests: read-only
     }
     apply = {
-      sub = "repo:${var.github_repo}:environment:${var.github_environment}" # terraform apply, only after approval
+      sub = "${var.github_subject_prefix}:environment:${var.github_environment}" # terraform apply, only after approval
     }
     ecr-push = {
-      sub = "repo:${var.github_repo}:ref:refs/heads/main" # build and push images from main
+      sub = "${var.github_subject_prefix}:ref:refs/heads/main" # build and push images from main
     }
   }
 }
