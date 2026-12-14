@@ -31,4 +31,4 @@ module "karpenter" {
   resource_tags             = local.resource_tags
 }
 
-# Next: gateway.tf, storage.tf
+# Also in this root: gateway.tf (Envoy Gateway and the public Gateway), storage.tf (the default gp3 StorageClass)
