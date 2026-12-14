@@ -70,3 +70,33 @@ tf_apply() {
   tf "$root" apply -input=false tfplan
   rm -f "$TF_DIR/$root/tfplan"
 }
+
+# ---------- The CI copy of the infra tfvars ----------
+# github-ci-secrets.sh uploads terraform/infra/terraform.tfvars as the INFRA_TFVARS secret: a COPY.
+# Next to it, it stores the file's SHA-256 in the INFRA_TFVARS_SHA256 repository variable (a secret can
+# never be read back, a hash can be compared). The hash is not reversible: the file is long.
+INFRA_TFVARS_FILE="$TF_DIR/infra/terraform.tfvars"
+
+tfvars_hash() { sha256sum "$INFRA_TFVARS_FILE" | cut -d ' ' -f 1; }
+
+# gh_variable <name>: a repository variable's value, empty if it is not set
+gh_variable() { gh variable list --json name,value --jq ".[] | select(.name == \"$1\") | .value"; }
+
+# check_ci_tfvars_copy: if CI is connected, warn when its copy of the tfvars is older than the local file.
+# Only a warning: updating the copy stays a deliberate step (./scripts/github-ci-secrets.sh).
+check_ci_tfvars_copy() {
+  if ! command -v gh > /dev/null || ! gh auth status > /dev/null 2>&1; then
+    info "gh is not available: the CI copy of the tfvars is not checked"
+    return 0
+  fi
+  if [ "$(gh_variable CI_AWS_ENABLED)" != "true" ]; then
+    info "GitHub CI is not connected (CI_AWS_ENABLED is not true): nothing to compare"
+    return 0
+  fi
+  if [ "$(gh_variable INFRA_TFVARS_SHA256)" = "$(tfvars_hash)" ]; then
+    info "the CI copy of terraform/infra/terraform.tfvars is up to date"
+  else
+    warn "the CI copy of terraform/infra/terraform.tfvars is OUTDATED: CI plans with the old values."
+    warn "Update it when you are ready: ./scripts/github-ci-secrets.sh"
+  fi
+}

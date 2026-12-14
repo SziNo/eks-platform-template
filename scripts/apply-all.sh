@@ -12,7 +12,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 # Approximate cost per hour of the running environment (USD, eu-west-1): 3 NAT gateways, EKS control plane,
-# 2 system nodes, the NLB, Karpenter nodes when used. TODO(closure): fill in from the current AWS prices.
+# 2 system nodes, the NLB, Karpenter nodes when used. TODO(after the first live run): fill in from the real
+# bill (Cost Explorer), not from an estimate.
 COST_PER_HOUR_USD=""
 
 BOOTSTRAP="$TF_DIR/bootstrap"
@@ -48,6 +49,9 @@ my_ip=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
 grep -qF "\"$my_ip/32\"" "$INFRA/terraform.tfvars" \
   || fail "your public IP $my_ip/32 is not in public_access_cidrs (terraform/infra/terraform.tfvars): update it first"
 info "public IP $my_ip/32 is allowed"
+
+# CI plans with an uploaded COPY of the infra tfvars: warn if the local file changed since then
+check_ci_tfvars_copy
 
 log "Cost"
 if [ -n "$COST_PER_HOUR_USD" ]; then
