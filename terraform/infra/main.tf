@@ -5,6 +5,7 @@ locals {
 
   # The same two tags as the provider's default_tags, for what is NOT created by Terraform itself
   # (here: the EBS volumes the EBS CSI driver creates for PVCs). The provider tags never reach those.
+  # Not covered yet (live test 2026-12-14): the system node group's EC2 instances and their root volumes.
   resource_tags = {
     Project = var.project_name
     Owner   = var.owner
@@ -45,10 +46,10 @@ module "ecr" {
 module "github_oidc" {
   source = "./modules/github-oidc"
 
-  name                 = var.project_name
-  github_repo          = var.github_repo
-  github_environment   = var.github_environment
-  create_oidc_provider = var.create_github_oidc_provider
-  state_bucket_name    = var.state_bucket_name
-  ecr_repository_arns  = module.ecr.repository_arns # the ecr-push role may push only to these
+  name                  = var.project_name
+  github_subject_prefix = var.github_oidc_subject_prefix
+  github_environment    = var.github_environment
+  create_oidc_provider  = var.create_github_oidc_provider
+  state_bucket_name     = var.state_bucket_name
+  ecr_repository_arns   = module.ecr.repository_arns # the ecr-push role may push only to these
 }

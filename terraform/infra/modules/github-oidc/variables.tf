@@ -3,13 +3,13 @@ variable "name" {
   type        = string
 }
 
-variable "github_repo" {
-  description = "GitHub repository as owner/repo, e.g. SziNo/eks-platform-template. In a repo created from the template: THAT repo."
+variable "github_subject_prefix" {
+  description = "Start of the `sub` claim of this repository's OIDC tokens: repo:owner/repo, or with the immutable subject repo:owner@id/repo@id. The situation (:pull_request ...) is added here."
   type        = string
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repo))
-    error_message = "github_repo must look like owner/repo."
+    condition     = can(regex("^repo:[A-Za-z0-9_.-]+(@[0-9]+)?/[A-Za-z0-9_.-]+(@[0-9]+)?$", var.github_subject_prefix))
+    error_message = "github_subject_prefix must look like repo:owner/repo or repo:owner@123/repo@456 (no :pull_request at the end)."
   }
 }
 
