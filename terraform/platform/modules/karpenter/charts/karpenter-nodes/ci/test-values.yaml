@@ -5,6 +5,9 @@ clusterName: my-project-eks
 nodeRoleName: my-project-eks-karpenter-node
 amiAlias: bottlerocket@latest
 dataVolumeSize: 20Gi
+tags:
+  Project: my-project
+  Owner: my-name
 nodePool:
   capacityTypes: [spot, on-demand]
   instanceCategories: [c, m, t]

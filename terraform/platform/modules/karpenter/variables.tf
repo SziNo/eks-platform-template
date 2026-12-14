@@ -39,3 +39,8 @@ variable "node_pool" {
     error_message = "capacity_types must contain \"spot\" and/or \"on-demand\"."
   }
 }
+
+variable "resource_tags" {
+  description = "Tags on every EC2 instance (and its volumes) Karpenter launches, e.g. { Project, Owner }."
+  type        = map(string)
+}

@@ -2,6 +2,13 @@ locals {
   # One name for the cluster, used everywhere (subnet tags in phase 1, the EKS cluster in phase 2),
   # so the Karpenter / LB Controller tags always match the real cluster name.
   cluster_name = "${var.project_name}-eks"
+
+  # The same two tags as the provider's default_tags, for what is NOT created by Terraform itself
+  # (here: the EBS volumes the EBS CSI driver creates for PVCs). The provider tags never reach those.
+  resource_tags = {
+    Project = var.project_name
+    Owner   = var.owner
+  }
 }
 
 module "network" {
@@ -24,6 +31,7 @@ module "eks" {
   cluster_log_types          = var.cluster_log_types
   cluster_log_retention_days = var.cluster_log_retention_days
   system_node_group          = var.system_node_group # the whole object (ami_type, sizes, disk) in one argument
+  resource_tags              = local.resource_tags
 }
 
 module "ecr" {

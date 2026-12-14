@@ -31,12 +31,15 @@ for dir in "$BOOTSTRAP" "$INFRA" "$PLATFORM"; do
 done
 
 project=$(tfvar "$BOOTSTRAP/terraform.tfvars" project_name)
+owner=$(tfvar "$BOOTSTRAP/terraform.tfvars" owner)
 region=$(tfvar "$BOOTSTRAP/terraform.tfvars" region)
 for dir in "$INFRA" "$PLATFORM"; do
-  [ "$(tfvar "$dir/terraform.tfvars" project_name)" = "$project" ] || fail "project_name differs in $dir/terraform.tfvars (bootstrap: $project)"
-  [ "$(tfvar "$dir/terraform.tfvars" region)" = "$region" ] || fail "region differs in $dir/terraform.tfvars (bootstrap: $region)"
+  for name in project_name owner region; do
+    [ "$(tfvar "$dir/terraform.tfvars" "$name")" = "$(tfvar "$BOOTSTRAP/terraform.tfvars" "$name")" ] \
+      || fail "$name differs in $dir/terraform.tfvars and terraform/bootstrap/terraform.tfvars"
+  done
 done
-info "project: $project, region: $region"
+info "project: $project, owner: $owner, region: $region"
 
 # Without an access entry for you, kubectl gets 401 after the apply (md 7). SSO session ARNs look
 # different from the role ARN in the tfvars, so only a warning.
@@ -49,6 +52,20 @@ my_ip=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
 grep -qF "\"$my_ip/32\"" "$INFRA/terraform.tfvars" \
   || fail "your public IP $my_ip/32 is not in public_access_cidrs (terraform/infra/terraform.tfvars): update it first"
 info "public IP $my_ip/32 is allowed"
+
+# Elastic IPs: one per NAT gateway, and the quota (5 per region by default) is shared by the whole AWS account.
+# Ours (tag Project) do not count: on a re-run they already exist.
+nat_count=$(tfvar_raw "$INFRA/terraform.tfvars" az_count)
+[ "$(tfvar_raw "$INFRA/terraform.tfvars" single_nat_gateway)" = "true" ] && nat_count=1
+eip_used=$(aws ec2 describe-addresses --region "$region" --query 'length(Addresses)' --output text)
+eip_ours=$(aws ec2 describe-addresses --region "$region" --filters "Name=tag:Project,Values=$project" \
+  --query 'length(Addresses)' --output text)
+eip_quota=$(aws service-quotas get-service-quota --region "$region" --service-code ec2 --quota-code L-0263D0A3 \
+  --query 'Quota.Value' --output text 2> /dev/null || echo 5)
+eip_free=$(( ${eip_quota%.*} - eip_used + eip_ours ))
+[ "$eip_free" -ge "$nat_count" ] \
+  || fail "only $eip_free Elastic IP(s) free in $region (quota ${eip_quota%.*}, used $eip_used), the NAT gateways need $nat_count"
+info "Elastic IPs: $nat_count needed, $eip_free free in $region"
 
 # CI plans with an uploaded COPY of the infra tfvars: warn if the local file changed since then
 check_ci_tfvars_copy

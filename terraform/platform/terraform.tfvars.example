@@ -2,6 +2,8 @@
 #   cp terraform.tfvars.example terraform.tfvars
 # project_name and region: the same as in terraform/infra/
 project_name = "my-project"
+# A short handle (not an e-mail): the Owner tag on every resource. The same in all three roots.
+owner        = "my-name"
 region       = "eu-west-1"
 # terraform/infra/: terraform output -raw cluster_name
 cluster_name = "my-project-eks"

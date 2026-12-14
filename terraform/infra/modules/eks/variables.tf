@@ -69,3 +69,8 @@ variable "system_node_group" {
     error_message = "system_node_group sizes must be: 1 <= min_size <= desired_size <= max_size."
   }
 }
+
+variable "resource_tags" {
+  description = "Tags for the AWS resources that controllers create (not Terraform), e.g. { Project, Owner } on the EBS volumes of PVCs."
+  type        = map(string)
+}

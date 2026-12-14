@@ -60,6 +60,7 @@ resource "helm_release" "nodes" {
     nodeRoleName   = module.node_role.role_name # node.tf
     amiAlias       = var.node_pool.ami_alias
     dataVolumeSize = "${var.node_pool.data_volume_size_gb}Gi"
+    tags           = var.resource_tags # Project, Owner: on the instances and their volumes
 
     nodePool = {
       capacityTypes      = var.node_pool.capacity_types

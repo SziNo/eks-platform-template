@@ -1,3 +1,5 @@
 # Copy to terraform.tfvars (git-ignored) and set your own values:
 project_name = "my-project"
+# A short handle (not an e-mail): the Owner tag on every resource. The same in all three roots.
+owner        = "my-name"
 region       = "eu-west-1"

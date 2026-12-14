@@ -17,3 +17,8 @@ variable "chart_version" {
   description = "Version of the aws-load-balancer-controller Helm chart. iam_policy.json must match its app version."
   type        = string
 }
+
+variable "resource_tags" {
+  description = "Tags on every AWS resource the controller creates (load balancers, target groups, security groups), e.g. { Project, Owner }."
+  type        = map(string)
+}

@@ -51,6 +51,10 @@ resource "helm_release" "this" {
     region = var.region
     vpcId  = var.vpc_id
 
+    # Project and Owner on every load balancer, target group and security group the controller creates:
+    # the provider's default_tags never reach them, and teardown.sh / the cost reports look for these tags.
+    defaultTags = var.resource_tags
+
     serviceAccount = {
       create = true # the chart creates the ServiceAccount (and its RBAC)
       name   = local.service_account

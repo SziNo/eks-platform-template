@@ -1,3 +1,12 @@
+locals {
+  # The same two tags as the provider's default_tags, for the AWS resources the CONTROLLERS create
+  # (load balancers, Karpenter instances and their volumes). The provider tags never reach those.
+  resource_tags = {
+    Project = var.project_name
+    Owner   = var.owner
+  }
+}
+
 module "lb_controller" {
   source = "./modules/lb-controller"
 
@@ -5,6 +14,7 @@ module "lb_controller" {
   region        = var.region
   vpc_id        = data.aws_eks_cluster.this.vpc_config[0].vpc_id # from the cluster itself (providers.tf)
   chart_version = var.lb_controller_chart_version
+  resource_tags = local.resource_tags
 }
 
 # The WHOLE module (10+ resources) exists or not: count on the module, not on every resource.
@@ -18,6 +28,7 @@ module "karpenter" {
   region                    = var.region
   chart_version             = var.karpenter_chart_version
   node_pool                 = var.karpenter_node_pool
+  resource_tags             = local.resource_tags
 }
 
 # Next: gateway.tf, storage.tf
