@@ -223,12 +223,16 @@ jobs:
             echo
             grep -E '^(Plan:|No changes\.)' plan.txt | sanitize
             echo
-            echo '```text'
-            terraform show -json tfplan \
-              | jq -r '.resource_changes[] | select(.change.actions != ["no-op"])
+            # The changed resources, only if there are any (no empty code block under "No changes")
+            changes=$(terraform show -json tfplan \
+              | jq -r '.resource_changes[]? | select(.change.actions != ["no-op"])
                        | "\(.change.actions | join("/"))  \(.address)"' \
-              | sanitize
-            echo '```'
-            echo
+              | sanitize)
+            if [ -n "$changes" ]; then
+              echo '```text'
+              echo "$changes"
+              echo '```'
+              echo
+            fi
             echo "Full plan: run \`terraform plan\` locally (not printed here: this is a public repository)."
           } >> "$GITHUB_STEP_SUMMARY"

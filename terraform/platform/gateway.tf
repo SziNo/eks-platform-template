@@ -17,15 +17,20 @@ resource "helm_release" "envoy_gateway" {
 
   # The LB Controller must exist before the Envoy proxy Service appears (it creates the NLB), and on
   # destroy it must still be there to delete the NLB. Otherwise the NLB is orphaned and keeps costing money.
+  # It also deletes the NLB's security groups, a little later: teardown.sh deletes the Gateway first and
+  # waits for that (live test 2026-12-14: without it they blocked the VPC delete).
   depends_on = [module.lb_controller]
 }
 
 # Our EnvoyProxy (NLB settings), GatewayClass and Gateway, from the local chart in charts/platform-gateway.
+# The Envoy proxy itself (Deployment + LoadBalancer Service -> NLB) does NOT run in the Gateway's namespace:
+# Envoy Gateway runs it in its own, envoy-gateway-system (seen in the live test 2026-12-14). Find it with
+#   kubectl get deploy,svc -A -l gateway.envoyproxy.io/owning-gateway-name=public
 # A local chart, not kubernetes_manifest: the CRDs only exist after the release above (same reason as Karpenter).
 resource "helm_release" "platform_gateway" {
   name             = "platform-gateway"
   chart            = "${path.module}/charts/platform-gateway"
-  namespace        = "gateway" # the platform team's namespace: the Gateway and its Envoy proxy live here
+  namespace        = "gateway" # the platform team's namespace: the Gateway lives here (its Envoy proxy does not)
   create_namespace = true
 
   values = [yamlencode({

@@ -71,6 +71,6 @@ variable "system_node_group" {
 }
 
 variable "resource_tags" {
-  description = "Tags for the AWS resources that controllers create (not Terraform), e.g. { Project, Owner } on the EBS volumes of PVCs."
+  description = "Tags for the AWS resources that Terraform does not create itself, e.g. { Project, Owner }: the EBS volumes of PVCs, the system nodes and their volumes."
   type        = map(string)
 }

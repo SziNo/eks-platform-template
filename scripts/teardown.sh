@@ -7,12 +7,15 @@
 #   2. project namespaces deleted       -> PVCs (EBS CSI deletes the volumes), LoadBalancer Services
 #                                          and routes (the LB controller deletes the load balancers)
 #   3. Karpenter NodePools deleted      -> wait until Karpenter has terminated its EC2 instances (md 13.4)
-#   4. terraform destroy platform       -> the Gateway before the LB controller (depends_on)
-#   5. leftover check                   -> load balancers / Karpenter instances would block the VPC delete
-#   6. terraform destroy infra
-#   7. bootstrap: prevent_destroy switched off by a temporary override file, then destroy (bucket emptied)
-#   8. local: kubeconfig entry removed, backend_override.tf copied back (local mode again, backend.hcl stays)
-#   9. report: anything still tagged Project=<project> in the region
+#   4. Gateways deleted                 -> Envoy removes its LoadBalancer Service, the LB controller deletes the
+#                                          NLB AND its security groups: wait until all of them are gone
+#   5. terraform destroy platform       -> the LB controller itself goes only now
+#   6. leftover check                   -> load balancers / Karpenter instances / LB controller security groups
+#                                          would block the VPC delete (security groups: deleted here)
+#   7. terraform destroy infra
+#   8. bootstrap: prevent_destroy switched off by a temporary override file, then destroy (bucket emptied)
+#   9. local: kubeconfig entry removed, backend_override.tf copied back (local mode again, backend.hcl stays)
+#  10. report: what still costs money (instances, volumes, NAT gateways, Elastic IPs, load balancers)
 #
 # ONE confirmation at the start (type the project name), then it runs on its own (~20-25 minutes).
 # Safe to run again after a failure: every step skips what is already gone.
@@ -22,7 +25,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 BOOTSTRAP="$TF_DIR/bootstrap"
-# Platform namespaces: managed by Terraform/Helm, destroyed in step 4. Every other namespace is a project's.
+# Platform namespaces: managed by Terraform/Helm, destroyed in step 5. Every other namespace is a project's.
 KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system"
 TEARDOWN_OVERRIDE="$BOOTSTRAP/zz_teardown_override.tf" # *_override.tf: git-ignored
 
@@ -34,6 +37,23 @@ owner=$(tfvar "$BOOTSTRAP/terraform.tfvars" owner)
 region=$(tfvar "$BOOTSTRAP/terraform.tfvars" region)
 account=$(aws sts get-caller-identity --query Account --output text)
 cluster=$(tf infra output -raw cluster_name 2> /dev/null || echo "$project-eks") # infra main.tf: <project>-eks
+
+# What the LB controller created for THIS cluster: it tags it elbv2.k8s.aws/cluster=<cluster>. Not the tagging
+# API: that one still lists deleted resources for minutes, and a wait loop on it would never end.
+lbc_load_balancers() {
+  local arns
+  # shellcheck disable=SC2016 # the backticks are a JMESPath literal, not a shell expansion
+  arns=$(aws elbv2 describe-load-balancers --region "$region" \
+    --query 'LoadBalancers[?starts_with(LoadBalancerName, `k8s-`)].LoadBalancerArn' --output text)
+  [ -n "$arns" ] || return 0
+  # shellcheck disable=SC2086 # one argument per ARN
+  aws elbv2 describe-tags --region "$region" --resource-arns $arns \
+    --query "TagDescriptions[?Tags[?Key=='elbv2.k8s.aws/cluster' && Value=='$cluster']].ResourceArn" --output text
+}
+lbc_security_groups() {
+  aws ec2 describe-security-groups --region "$region" --filters "Name=tag:elbv2.k8s.aws/cluster,Values=$cluster" \
+    --query 'SecurityGroups[].GroupId' --output text
+}
 
 log "Teardown of project '$project' in $region (cluster $cluster)"
 warn "this deletes EVERYTHING: cluster, VPC, ECR images, the Terraform state bucket"
@@ -74,8 +94,24 @@ if [ "$cluster_exists" = true ]; then
   else
     log "3. Karpenter: not installed, skipped"
   fi
+
+  # ---------- 4. Gateways: while the LB controller still runs ----------
+  # Live test 2026-12-14: the platform destroy removed the LB controller right after the NLB, before it had
+  # deleted the NLB's security groups. They stayed in the VPC, and the VPC delete waited until they were
+  # deleted by hand. Deleting the Gateway (not the Service: Envoy would recreate it) lets the controllers
+  # clean up in order: Envoy deletes its LoadBalancer Service, the LB controller the NLB and the security groups.
+  if kubectl get crd gateways.gateway.networking.k8s.io > /dev/null 2>&1; then
+    log "4. Gateways deleted, waiting for the LB controller to delete the load balancers and security groups"
+    kubectl delete gateways.gateway.networking.k8s.io --all --all-namespaces --timeout=5m
+    for _ in $(seq 1 40); do # up to 10 minutes: the NLB's network interfaces are released slowly
+      [ -z "$(lbc_load_balancers)$(lbc_security_groups)" ] && break
+      sleep 15
+    done
+  else
+    log "4. Gateway API not installed, skipped"
+  fi
 else
-  log "2-3. Cluster $cluster not found: in-cluster cleanup skipped"
+  log "2-4. Cluster $cluster not found: in-cluster cleanup skipped"
 fi
 
 karpenter_instances() { # running or starting Karpenter instances of this cluster
@@ -90,7 +126,7 @@ for _ in $(seq 1 40); do # up to 10 minutes
   sleep 15
 done
 
-# ---------- 4. platform ----------
+# ---------- 5. platform ----------
 bucket_exists=false
 if [ -f "$TF_DIR/infra/backend.hcl" ]; then
   bucket=$(tfvar "$TF_DIR/infra/backend.hcl" bucket)
@@ -98,19 +134,16 @@ if [ -f "$TF_DIR/infra/backend.hcl" ]; then
 fi
 
 if [ "$cluster_exists" = true ] && [ "$bucket_exists" = true ]; then
-  log "4. terraform destroy: platform"
+  log "5. terraform destroy: platform"
   tf platform init -input=false -reconfigure -backend-config=backend.hcl > /dev/null
   tf platform destroy -input=false -auto-approve
 else
-  log "4. platform: cluster or state bucket not found, skipped"
+  log "5. platform: cluster or state bucket not found, skipped"
 fi
 
-# ---------- 5. Leftovers that would block the VPC delete ----------
-log "5. Leftover check"
-lbs=$(aws resourcegroupstaggingapi get-resources --region "$region" \
-  --resource-type-filters elasticloadbalancing:loadbalancer \
-  --tag-filters "Key=elbv2.k8s.aws/cluster,Values=$cluster" \
-  --query 'ResourceTagMappingList[].ResourceARN' --output text)
+# ---------- 6. Leftovers that would block the VPC delete ----------
+log "6. Leftover check"
+lbs=$(lbc_load_balancers)
 [ -z "$lbs" ] || fail "load balancers of the LB controller are still there (delete them, then run this again): $lbs"
 instances=$(karpenter_instances)
 [ -z "$instances" ] || fail "Karpenter instances are still running (terminate them, then run this again): $instances"
@@ -122,22 +155,35 @@ volumes=$(aws ec2 describe-volumes --region "$region" \
 [ -z "$volumes" ] || warn "unattached volumes of $project (billed, check and delete them): $volumes"
 info "no load balancers, no Karpenter instances"
 
-# ---------- 6. infra ----------
+# Security groups of the LB controller: normally gone after step 4. After an interrupted run (or if the
+# controller was already gone) we delete them: the tag says they belong to THIS cluster, nobody else's.
+# A security group can be deleted only when no network interface uses it any more: retry for a while.
+for sg in $(lbc_security_groups); do
+  for _ in $(seq 1 20); do # up to 5 minutes per security group
+    aws ec2 delete-security-group --region "$region" --group-id "$sg" > /dev/null 2>&1 && break
+    sleep 15
+  done
+done
+sgs=$(lbc_security_groups)
+[ -z "$sgs" ] || fail "security groups of the LB controller are still in use, the VPC cannot be deleted: $sgs"
+info "no security groups of the LB controller"
+
+# ---------- 7. infra ----------
 if [ "$bucket_exists" = true ]; then
-  log "6. terraform destroy: infra (~15 minutes)"
+  log "7. terraform destroy: infra (~15 minutes)"
   tf infra init -input=false -reconfigure -backend-config=backend.hcl > /dev/null
   tf infra destroy -input=false -auto-approve
 else
-  log "6. infra: state bucket not found, skipped"
+  log "7. infra: state bucket not found, skipped"
 fi
 
-# ---------- 7. bootstrap: the state bucket ----------
+# ---------- 8. bootstrap: the state bucket ----------
 # prevent_destroy cannot take a variable, and the code must not be edited. An override file can change
 # lifecycle arguments, so a temporary one turns the protection off and lets Terraform empty the bucket
 # (force_destroy deletes every object VERSION too). The trap removes it even if a step fails.
 tf bootstrap init -input=false > /dev/null
 if tf bootstrap state list 2> /dev/null | grep -qx 'aws_s3_bucket.tfstate'; then
-  log "7. terraform destroy: bootstrap (state bucket)"
+  log "8. terraform destroy: bootstrap (state bucket)"
   # shellcheck disable=SC2064 # expand the path now
   trap "rm -f '$TEARDOWN_OVERRIDE'" EXIT
   cat > "$TEARDOWN_OVERRIDE" << 'EOF2'
@@ -153,11 +199,11 @@ EOF2
   tf bootstrap destroy -input=false -auto-approve
   rm -f "$TEARDOWN_OVERRIDE"
 else
-  log "7. bootstrap: no state bucket in the state, skipped"
+  log "8. bootstrap: no state bucket in the state, skipped"
 fi
 
-# ---------- 8. Local files ----------
-log "8. Local files"
+# ---------- 9. Local files ----------
+log "9. Local files"
 cluster_arn="arn:aws:eks:$region:$account:cluster/$cluster"
 kubectl config delete-context "$cluster" > /dev/null 2>&1 || true
 kubectl config delete-cluster "$cluster_arn" > /dev/null 2>&1 || true
@@ -170,16 +216,37 @@ info "backend_override.tf copied back in infra and platform: local mode (plans o
 info "backend.hcl stays: the bucket name is deterministic, the next apply-all.sh creates the same bucket."
 info "Before a local plan: terraform init -reconfigure (in terraform/infra or terraform/platform)."
 
-# ---------- 9. Report ----------
-log "9. Anything still tagged Project=$project, Owner=$owner in $region"
+# ---------- 10. Report: what would still cost money ----------
+# Exact checks first (the tagging API below lags: it still lists resources deleted minutes ago).
+# EC2 instances by eks:cluster-name too: EKS puts it on every node, so they are found even without our tags.
+log "10. What still costs money in $region"
+leftovers=0
+report() { # report <what> <ids>
+  [ -z "$2" ] && return 0
+  warn "$1 still there: $2"
+  leftovers=1
+}
+active='Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down'
+report "EC2 instances (Project tag)" "$(aws ec2 describe-instances --region "$region" --filters "Name=tag:Project,Values=$project" "$active" \
+  --query 'Reservations[].Instances[].InstanceId' --output text)"
+report "EC2 instances (eks:cluster-name)" "$(aws ec2 describe-instances --region "$region" --filters "Name=tag:eks:cluster-name,Values=$cluster" "$active" \
+  --query 'Reservations[].Instances[].InstanceId' --output text)"
+report "EBS volumes" "$(aws ec2 describe-volumes --region "$region" --filters "Name=tag:Project,Values=$project" \
+  --query 'Volumes[].VolumeId' --output text)"
+report "NAT gateways" "$(aws ec2 describe-nat-gateways --region "$region" --filter "Name=tag:Project,Values=$project" \
+  "Name=state,Values=pending,available,deleting" --query 'NatGateways[].NatGatewayId' --output text)"
+report "Elastic IPs" "$(aws ec2 describe-addresses --region "$region" --filters "Name=tag:Project,Values=$project" \
+  --query 'Addresses[].AllocationId' --output text)"
+report "load balancers" "$(lbc_load_balancers)"
+report "EKS cluster" "$(aws eks list-clusters --region "$region" --query "clusters[?@=='$cluster']" --output text)"
+[ "$leftovers" = 0 ] && info "nothing that costs money"
+
 left=$(aws resourcegroupstaggingapi get-resources --region "$region" \
   --tag-filters "Key=Project,Values=$project" "Key=Owner,Values=$owner" \
   --query 'ResourceTagMappingList[].ResourceARN' --output text)
-if [ -z "$left" ]; then
-  info "nothing"
-else
-  # The tagging API can still list a resource for a while after it was deleted: check these in the console
-  warn "still listed (may be deleted ones, the tagging API lags):"
+if [ -n "$left" ]; then
+  # Usually deleted ones: the tagging API forgets them only after a while (up to an hour)
+  info "the tagging API still lists (usually already deleted, checked above):"
   tr '\t' '\n' <<< "$left" | sed 's/^/    /'
 fi
 log "Teardown done in $(elapsed)"
