@@ -47,7 +47,7 @@ for root in bootstrap infra platform; do cp terraform/$root/terraform.tfvars.exa
 ./scripts/teardown.sh              # destroy everything
 ```
 
-## Step by step, on your own AWS account
+## Step by step, on your AWS account
 
 ### 0. What you need
 
@@ -70,6 +70,16 @@ aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A 
 # vCPUs of spot instances (Karpenter spot)
 aws service-quotas get-service-quota --service-code ec2 --quota-code L-34B43A08 --query Quota.Value
 ```
+
+**A shared AWS account** (e.g. a team or learning account in an AWS Organization) works too:
+
+| Shared with others                         | What to do                                                                                                                                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IAM names, S3 bucket names                 | pick a `project_name` nobody else uses (every name starts with it)                                                                                                    |
+| the GitHub OIDC provider (one per account) | `aws iam list-open-id-connect-providers`: if it exists, `create_github_oidc_provider = false`; our destroy never deletes it                                           |
+| quotas (e.g. 5 Elastic IPs per region)     | a region the others do not use is the simplest; `apply-all.sh` checks the free Elastic IPs before the apply                                                           |
+| "whose resource is this?"                  | `owner`: an `Owner` tag on everything, also on what the controllers create; `teardown.sh` checks only `Project` + `Owner`                                             |
+| the bill and the permissions               | an account-wide budget would watch everyone. Organization policies (SCPs) can deny actions: check with the IAM policy simulator (`aws iam simulate-principal-policy`) |
 
 **A GitHub account** (the repo is created there; the CI is GitHub Actions).
 
@@ -382,16 +392,22 @@ way it is before changing it.
 
 ## Roadmap
 
-- [ ] **Phase 0:** repository and Terraform remote state
-- [ ] **Phase 1:** network (VPC, subnets across AZs, NAT)
-- [ ] **Phase 2:** EKS cluster, managed node group, access entries
-- [ ] **Phase 3:** EKS add-ons and Pod Identity
-- [ ] **Phase 4:** ECR and GitHub OIDC
-- [ ] **Phase 5:** platform: AWS Load Balancer Controller, Karpenter, Gateway API
-- [ ] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
-- [ ] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
+- [x] **Phase 0:** repository and Terraform remote state
+- [x] **Phase 1:** network (VPC, subnets across AZs, NAT)
+- [x] **Phase 2:** EKS cluster, managed node group, access entries
+- [x] **Phase 3:** EKS add-ons and Pod Identity
+- [x] **Phase 4:** ECR and GitHub OIDC
+- [x] **Phase 5:** platform: AWS Load Balancer Controller, Karpenter, Gateway API, default gp3 StorageClass
+- [x] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
+- [x] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
+- [ ] **Phase 7:** GitOps with Argo CD (optional, a toggle)
+- [ ] **Phase 8:** cost guardian: budget, anomaly detection, a check for leftovers (optional, a toggle)
+- [ ] **Phase 9:** observability: metrics and logs (optional, a toggle)
 
-The boxes are ticked after the first live run: until then the code is validated and planned, not applied.
+**Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
+(5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,
+the missing default StorageClass, the LB controller's security groups at teardown, tags on the system nodes.
+Not run live yet: the image push (`ecr-push.yml`). Details in [docs/notes.md](docs/notes.md), "Live test 1".
 
 ## Projects built from this template
 
