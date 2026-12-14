@@ -36,12 +36,17 @@ resource "aws_launch_template" "system" {
     }
   }
 
-  # Name tag on the EC2 instances, so they are easy to find in the console
+  # Tags on what the node group LAUNCHES from this template: the EC2 instances and their volumes.
+  # The provider's default_tags reach only the launch template itself, not the instances started from it
+  # (live test 2026-12-14: the system nodes had no Project / Owner tag). Name: easy to find in the console.
   tag_specifications {
     resource_type = "instance"
-    tags = {
-      Name = "${var.cluster_name}-system"
-    }
+    tags          = merge(var.resource_tags, { Name = "${var.cluster_name}-system" })
+  }
+
+  tag_specifications {
+    resource_type = "volume"
+    tags          = var.resource_tags # the OS volume and the data volume of every node
   }
 }
 

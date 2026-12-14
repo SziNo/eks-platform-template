@@ -3,9 +3,9 @@ locals {
   # so the Karpenter / LB Controller tags always match the real cluster name.
   cluster_name = "${var.project_name}-eks"
 
-  # The same two tags as the provider's default_tags, for what is NOT created by Terraform itself
-  # (here: the EBS volumes the EBS CSI driver creates for PVCs). The provider tags never reach those.
-  # Not covered yet (live test 2026-12-14): the system node group's EC2 instances and their root volumes.
+  # The same two tags as the provider's default_tags, for what is NOT created by Terraform itself:
+  # the EBS volumes the EBS CSI driver creates for PVCs, and the system node group's EC2 instances and
+  # their volumes (launched by the node group from the launch template). The provider tags never reach those.
   resource_tags = {
     Project = var.project_name
     Owner   = var.owner
