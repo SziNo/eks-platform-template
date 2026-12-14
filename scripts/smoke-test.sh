@@ -18,9 +18,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 NS="smoke"                # gets gateway-access=true
 NS_DENIED="smoke-denied"  # does not
 HOST="smoke.example"      # .example: a reserved test domain (RFC 2606); curl sends it in the Host header
-# Public images from ECR Public (no Docker Hub rate limit). TODO(closure): pin them by digest.
-IMAGE_WEB="public.ecr.aws/nginx/nginx:stable-alpine"
-IMAGE_TOOLS="public.ecr.aws/docker/library/busybox:stable"
+# Public images from ECR Public (no Docker Hub rate limit), pinned by digest: the digest decides what is
+# pulled, the tag only shows which version it is. Update both together:
+#   docker run --rm <image>:<moving tag> nginx -v            (or: busybox | head -n 1)   -> the version
+#   docker buildx imagetools inspect <image>:<moving tag> | grep -m1 '^Digest'          -> the digest
+IMAGE_WEB="public.ecr.aws/nginx/nginx:1.30.9-alpine@sha256:4707e485f8eeab13417ab3204bd04dcfd4e512bfec1ef2d61d60a51ec66f705b"
+IMAGE_TOOLS="public.ecr.aws/docker/library/busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
 
 skip_karpenter=false
 case "${1:-}" in

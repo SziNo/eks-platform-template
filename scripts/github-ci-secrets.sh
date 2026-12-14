@@ -13,6 +13,7 @@
 #     AWS_ROLE_PLAN_ARN, AWS_ROLE_ECR_PUSH_ARN, STATE_BUCKET, INFRA_TFVARS
 #   Environment secrets of `production` (only the approved apply job can read them):
 #     AWS_ROLE_APPLY_ARN, STATE_BUCKET, INFRA_TFVARS
+#   Repository variables: INFRA_TFVARS_SHA256 (the hash of the uploaded tfvars), CI_AWS_ENABLED
 # ==========================================================================================
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -45,6 +46,7 @@ if [ "${1:-}" = "--disable" ]; then
       info "$secret ($ENVIRONMENT): was not set"
     fi
   done
+  gh variable delete INFRA_TFVARS_SHA256 --repo "$REPO" 2> /dev/null && info "deleted INFRA_TFVARS_SHA256" || true
   exit 0
 fi
 [ $# -eq 0 ] || fail "unknown argument: $1 (only --disable is allowed)"
@@ -60,7 +62,7 @@ for arn in "$plan_arn" "$apply_arn" "$ecr_push_arn"; do
 done
 
 bucket=$(tf bootstrap output -raw state_bucket_name 2> /dev/null) || fail "no state_bucket_name output: apply terraform/bootstrap first"
-tfvars="$TF_DIR/infra/terraform.tfvars"
+tfvars="$INFRA_TFVARS_FILE"
 [ -f "$tfvars" ] || fail "$tfvars not found"
 info "roles: plan, apply, ecr-push; bucket and tfvars found (values are not printed)"
 
@@ -75,6 +77,9 @@ log "Environment secrets of '$ENVIRONMENT': $(IFS=' '; echo "${ENV_SECRETS[*]}")
 gh secret set AWS_ROLE_APPLY_ARN --env "$ENVIRONMENT" --repo "$REPO" --body "$apply_arn"
 gh secret set STATE_BUCKET       --env "$ENVIRONMENT" --repo "$REPO" --body "$bucket"
 gh secret set INFRA_TFVARS       --env "$ENVIRONMENT" --repo "$REPO" < "$tfvars"
+
+# The hash of the uploaded file: scripts compare it with the local file (check_ci_tfvars_copy in common.sh)
+gh variable set INFRA_TFVARS_SHA256 --repo "$REPO" --body "$(tfvars_hash)"
 
 # Last: the switch. If anything above failed, the AWS jobs stay off.
 log "CI_AWS_ENABLED=true: the AWS jobs run from now on"
