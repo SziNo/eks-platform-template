@@ -1,0 +1,46 @@
+# ==========================================================================================
+# Cost guardian (terraform/account/): copy to terraform.tfvars (git-ignored) and fill in.
+# Set up once, it stays: scripts/cost-guardian.sh apply. The teardown does NOT remove it.
+# ==========================================================================================
+
+# The same values as in the other three roots (the leftover check looks for these tags)
+project_name = "my-project"
+owner        = "my-name"
+region       = "eu-west-1"
+
+# OWN ACCOUNT OR SHARED ACCOUNT: how the budget, the anomaly monitor and the AI summary find the project's costs.
+#   "tag"    by the Project tag. An own account, or the management account of an AWS Organization: only these can
+#            activate cost allocation tags (this root does it). A tag can be activated only after it has appeared in
+#            the billing data: on a brand-new account run an environment once, wait a day, then apply this root.
+#   "region" by the region. A member account of an Organization (a shared learning or work account):
+#            "Linked account doesn't have access to cost allocation tags". The region must be used by nobody else.
+# Check: aws ce list-cost-allocation-tags --tag-keys Project   (AccessDeniedException -> "region")
+cost_scope = "region"
+
+# Every alert goes here. After the first apply AWS sends a mail: click "Confirm subscription" once,
+# otherwise the Lambda alerts do not arrive (budget mails do not need it).
+notification_email = "me@example.com"
+
+# 1. A monthly budget of the project's costs (cost_scope)
+enable_budget      = true
+monthly_budget_usd = 20
+
+# 2. Cost Anomaly Detection. cost_scope = "tag": the project only, fine anywhere.
+#    cost_scope = "region": the WHOLE account (one such monitor per account, everyone's anomalies): shared account -> false.
+enable_anomaly_monitor = false
+anomaly_threshold_usd  = 5
+
+# 3. Every hour: a mail if a cluster runs longer than this, or if leftovers stay without a cluster
+enable_leftover_check = true
+leftover_max_hours    = 4
+
+# 4. Every Monday: the costs of the last two weeks, summarized by a model on Amazon Bedrock.
+# A model that is LISTED in the region is not always callable from your account. Test it first
+# (one tiny paid request):
+#   aws bedrock-runtime converse --region <region> --model-id <id> \
+#     --messages '[{"role":"user","content":[{"text":"Reply with one word: OK"}]}]' \
+#     --query 'output.message.content[0].text' --output text
+# Inference profiles of the region: aws bedrock list-inference-profiles --region <region>
+enable_cost_ai_summary = false
+bedrock_model_id       = "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+ai_summary_language    = "English"

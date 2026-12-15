@@ -2448,3 +2448,186 @@ with an adapter, or KEDA: advanced, not in the template.
 | Test                          | smoke test 6: `kubectl top nodes` returns values    | only the addon status: `ACTIVE` does not prove that the metrics API answers                                    |
 
 `kubectl get apiservice v1beta1.metrics.k8s.io` shows whether the metrics API is registered and `Available`.
+
+## Phase 7: cost guardian (terraform/account/)
+
+A safety net for the money, separate from the environment: it has to warn exactly when the environment is gone, or
+should be. Set up once with `scripts/cost-guardian.sh`, it stays; `apply-all.sh` and `teardown.sh` do not touch it.
+
+```text
+terraform/account/            its own root, LOCAL state (like the bootstrap)
+├── main.tf                   the SNS topic + e-mail subscription of the Lambda alerts
+├── budget.tf                 1. AWS Budgets: monthly limit of the project's region
+├── anomaly.tf                2. Cost Anomaly Detection (account-wide)
+├── leftover.tf               3. hourly leftover check   ─┐
+├── ai_summary.tf             4. weekly AI cost summary  ─┴─► modules/scheduled-lambda: function + its role +
+├── lambda/*.py               the two functions (Python, boto3 only)       log group + schedule + scheduler role
+└── terraform.tfvars.example
+```
+
+### What the account allowed (checked before writing any code)
+
+| Check                                                         | Result                                                                     | Consequence                                                                    |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `aws ce list-cost-allocation-tags`                            | `Linked account doesn't have access to cost allocation tags`               | in THIS account the costs are found by the REGION: `cost_scope = "region"`     |
+| the policy simulator for `ce:UpdateCostAllocationTagsStatus`  | `allowed`                                                                  | the simulator sees IAM + SCPs only, not what a service allows a member account |
+| `aws ce get-anomaly-monitors`, `aws budgets describe-budgets` | none                                                                       | no name clash; the anomaly slot is free (but see below)                        |
+| `aws bedrock list-inference-profiles`                         | many Claude profiles in the region                                         | listed is not callable:                                                        |
+| `aws bedrock-runtime converse` with each                      | the newest: `not available for this account`; Haiku 4.5 and Sonnet 4.6: OK | the model ID is a variable; the `.example` shows how to test one               |
+
+**Lesson:** the simulator's `allowed` and a listed model are both "may be possible"; only the real call decides.
+
+### `cost_scope`: the switch between an own account and a shared account
+
+The template must work in both (the design principle of the shared-account chapter). The difference is ONE thing:
+can the account activate cost allocation tags? An own (standalone) account and the management account of an
+Organization can; a member account cannot. So one variable decides, for every part that reads billing data:
+
+| Part (reads billing data)  | `cost_scope = "tag"` (own account)                             | `cost_scope = "region"` (member account, shared)                           |
+| -------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| tag activation             | `aws_ce_cost_allocation_tag` for `Project` and `Owner`         | none                                                                       |
+| budget                     | `cost_filter TagKeyValue = "user:Project$<project>"`           | `cost_filter Region = <region>`                                            |
+| anomaly monitor            | `CUSTOM`, its expression: the `Project` tag (only the project) | `DIMENSIONAL` / `SERVICE`: the whole account, one per account: keep it off |
+| AI summary (Cost Explorer) | `Filter: Tags Project = <project>`                             | `Filter: Dimensions REGION = <region>`                                     |
+
+The leftover check is the same in both: it reads the tags of the RUNNING resources, and plain resource tags need no
+activation (neither do `teardown.sh` and the tagging API). Only COST data needs activated tags.
+
+- **One switch, not one per part:** the reason is the account, not the part. Separate switches could disagree
+  (a budget on the tag, a summary on the region) and nobody would notice.
+- **A tag is activated only after it has appeared in the billing data** (a resource carries it for up to a day), and
+  it counts only from then on. On a brand-new own account the first apply with `"tag"` can fail: run an environment
+  once, wait a day, apply.
+- `"user:Project$<project>"`: `user:` = a tag we set (AWS-generated ones start with `aws:`), `$` separates the key and
+  the value; in HCL `$$` is a literal `$`.
+
+### Decisions
+
+| Decision                       | Chosen                                                                                                                                  | Alternatives and why not                                                                                                                                                                                    |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where                          | a separate root, `terraform/account/`                                                                                                   | part of `infra`: the teardown would delete the guardian together with what it guards                                                                                                                        |
+| State                          | local, git-ignored (like the bootstrap)                                                                                                 | the state bucket: the teardown deletes it. A second, permanent bucket: one more thing to create and pay for, for a handful of resources                                                                     |
+| How it is run                  | `scripts/cost-guardian.sh plan / apply / test / destroy`                                                                                | inside `apply-all.sh` / `teardown.sh`: a different life cycle (months, not hours)                                                                                                                           |
+| Toggles                        | one per part (`enable_budget`, `enable_anomaly_monitor`, `enable_leftover_check`, `enable_cost_ai_summary`)                             | one `enable_cost_guardian`: in a shared account some parts do not work or do not make sense; the root itself is optional anyway                                                                             |
+| What "the project's costs" are | `cost_scope`: the `Project` tag (own account) or the region (member account)                                                            | always the region: in an own account the tag is more exact (several projects in one region); always the tag: impossible in a member account; the whole account: in a shared account it would watch everyone |
+| Anomaly detection              | `"tag"`: a `CUSTOM` monitor of the project; `"region"`: account-wide, `false` in a shared account                                       | account-wide in a shared account: a monitor cannot filter on a region, it would report everyone's anomalies and take the account's only slot                                                                |
+| Leftover check                 | Lambda + EventBridge Scheduler, every hour, by the Project + Owner tags                                                                 | a scheduled GitHub Actions workflow: the teardown switches CI off, so it would not run exactly when it is needed                                                                                            |
+| What "leftover" means          | a cluster older than `leftover_max_hours`, OR billed resources without a cluster, older than 60 minutes                                 | any billed resource: `apply-all.sh` creates the NAT gateways before the cluster, a run in that window would be a false alarm                                                                                |
+| Load balancers in the check    | `elbv2 describe-load-balancers` + `describe-tags`                                                                                       | the tagging API: it lists deleted resources for minutes (live test 1)                                                                                                                                       |
+| Alert channel                  | Lambda → SNS → e-mail; budget and anomaly: their own e-mail subscribers                                                                 | SNS for everything: Budgets and Cost Explorer would need a topic policy; Slack / Chatbot: more setup for the same message                                                                                   |
+| AI summary: numbers            | Cost Explorer (one request a week); the model only writes the text, the real table is in the mail too                                   | the model computes: it could get numbers wrong, and nobody would notice                                                                                                                                     |
+| AI summary: model              | `eu.anthropic.claude-haiku-4-5-20251001-v1:0` (callable here, cheap, the EU profile keeps the data in the EU)                           | the newest models: not available for this account                                                                                                                                                           |
+| Bedrock permission             | `bedrock:InvokeModel` on the inference profile AND on the model behind it (`arn:aws:bedrock:*::foundation-model/<id>`)                  | `bedrock:*` on `*`: least privilege. The profile can route to any region of its geography, so the model ARN needs every region (`*`)                                                                        |
+| Function and scheduler roles   | two roles per function (module `scheduled-lambda`): the function's (what it may do), the scheduler's (it may only invoke this function) | one role for both: the scheduler would get the function's rights. `aws:SourceAccount` in the scheduler's trust: the confused deputy protection                                                              |
+| Log group                      | created by Terraform, 14 days                                                                                                           | created by Lambda: "never expire", and it survives the destroy                                                                                                                                              |
+| Runtime                        | Python 3.13, arm64, one file, boto3 only                                                                                                | dependencies: a build step and a layer for nothing                                                                                                                                                          |
+
+### Testing it
+
+| How                                                                                            | What it proves                                              | Cost                          |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ----------------------------- |
+| `python3 -m py_compile`, `ruff`; the handlers with mocked AWS calls (three cases of the check) | the code and the decision logic                             | –                             |
+| `DRY_RUN=1 python3 leftover_check.py` (env vars in its docstring)                              | the real read calls with YOUR rights, the mail only printed | –                             |
+| `DRY_RUN=1 python3 cost_summary.py`                                                            | Cost Explorer + Bedrock for real, the mail only printed     | 0.01 USD + a little model use |
+| `terraform validate`, `plan` with the toggles on and off                                       | the Terraform side, both states                             | –                             |
+| `scripts/cost-guardian.sh apply` + `test`                                                      | the whole chain: schedule, roles, function, SNS, the mail   | cents                         |
+
+### How it works, part by part
+
+**Why a separate root with a local state.** The guardian has to warn when the environment is gone (or should be).
+Inside `infra` the teardown would delete it together with what it guards; with its state in the state bucket every
+teardown would lose its state (the teardown deletes the bucket). So: a fourth root, a local state like the bootstrap
+(`terraform/account/terraform.tfstate`, git-ignored: do not lose it; the few resources can be imported if you do).
+
+**`need_topic`: a derived switch.** Only the two Lambda functions publish to SNS; the budget and the anomaly monitor
+mail their own e-mail subscribers directly. So the topic exists only if one of the functions is on:
+`need_topic = var.enable_leftover_check || var.enable_cost_ai_summary`, then `count = local.need_topic ? 1 : 0`, and
+every reference is `aws_sns_topic.alerts[0]` (with `count` the resource is a list).
+
+**The e-mail subscription** stays `PendingConfirmation` until you click the link in the mail AWS sends after the first
+apply. Terraform cannot do it: AWS does not let anybody subscribe a stranger's address. The budget and anomaly mails
+need no confirmation (no SNS).
+
+**"will be read during apply" in the plan** is not a resource: a `data` block (a policy document) that refers to an ARN
+that exists only after the apply (e.g. the topic's). Terraform computes it during the apply. No cost, no error.
+
+**Budget: ACTUAL and FORECASTED.**
+
+| Type         | Looks at                                     | Example (limit 20 USD, day 3 of the month, 6 USD spent)          |
+| ------------ | -------------------------------------------- | ---------------------------------------------------------------- |
+| `ACTUAL`     | what was spent this month so far             | 6 USD = 30 %: none of the 50 / 80 / 100 % alerts                 |
+| `FORECASTED` | where the month will end at the current pace | 2 USD a day → about 60 USD by the end: the 100 % alert, on day 3 |
+
+The forecast needs history (about five weeks, per the documentation): in a new account or a region that had no cost
+before, only the ACTUAL alerts work at first. `tostring(var.monthly_budget_usd)`: the Budgets API wants the amount as
+text. `dynamic "notification"` makes one block per entry of the `budget_alerts` map: a new alert is one new line.
+
+**Anomaly detection: monitor + subscription.** The monitor says WHAT is watched (`DIMENSIONAL` / `SERVICE`: every
+service of the whole account; `CUSTOM`: an expression, here the `Project` tag). `null` for the argument the other type
+does not accept. `jsonencode()` makes the JSON the Cost Explorer expects. The subscription says WHO gets it and WHEN
+(`DAILY` digest by e-mail; `IMMEDIATE` only through SNS) and from what size (`ANOMALY_TOTAL_IMPACT_ABSOLUTE >= 5`: no
+mail for 30 cents).
+
+**Why not just switch the account-wide monitor on in a shared account and ignore the others' mails:**
+
+| Bad for    | Why                                                                                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| you        | most mails would be about others: **alert fatigue**. An alert is worth something only if every one of them deserves attention |
+| the others | you take the account's only "every service" monitor; and you would see their costs                                            |
+
+**The module `scheduled-lambda`: two identities, two roles.**
+
+```text
+EventBridge Scheduler ──(scheduler role: may only start it)──► Lambda function ──(function role: what it does)──► AWS APIs
+```
+
+| Role      | Assumed by (trust)        | May do                                                                |
+| --------- | ------------------------- | --------------------------------------------------------------------- |
+| function  | `lambda.amazonaws.com`    | its job (read, `sns:Publish`, Bedrock) + write ONLY its own log group |
+| scheduler | `scheduler.amazonaws.com` | `lambda:InvokeFunction` on THIS one function, nothing else            |
+
+One shared role would give the scheduler (and any schedule allowed to use the role) every right of the function: the
+role belongs to the identity, not to the job (md 4.2, 12.2).
+
+**The confused deputy protection.** `scheduler.amazonaws.com` is one service for every AWS customer. Without a condition
+a schedule in ANOTHER account that knows the role's ARN could try to use it: the service would act for someone else,
+with your rights. `aws:SourceAccount = <our account>` in the trust policy allows only our account's schedules. (In a
+shared account it does not separate the people inside the account; it keeps out everyone outside.)
+
+**The log group is created by Terraform** (`/aws/lambda/<name>`, the name Lambda writes to, 14 days): otherwise Lambda
+creates it at the first run, "never expire", outside the state, and it survives the destroy (the same trap as the EKS
+log group, md 14.1). The function role may write only to this log group (`<log group ARN>:*`).
+
+**The code: one `.py` file, zipped by `archive_file`.** Every plan writes the zip to
+`modules/scheduled-lambda/.build/<name>.zip` (git-ignored: generated; the source is the `.py`; safe to delete).
+`boto3` is in the Lambda runtime, so there are no dependencies to package. `source_code_hash` (the zip's checksum)
+makes a code change visible to Terraform: without it a new `.py` would not be uploaded. `arm64` (Graviton): cheaper per
+second for the same job. `handler = "leftover_check.handler"`: the file `leftover_check.py`, the Python function
+`handler` in it.
+
+**The module is written once and used twice** (`module "leftover_check"` in `leftover.tf`, `module "ai_summary"` in
+`ai_summary.tf`, each with `count` = its toggle and its own name, code, policy, schedule and environment variables):
+
+```text
+leftover.tf   ── module "leftover_check" ─┐
+ai_summary.tf ── module "ai_summary"     ─┴─► modules/scheduled-lambda/main.tf: aws_lambda_function "this"
+lambda/leftover_check.py, lambda/cost_summary.py: the code (source_file)       + 2 roles, log group, schedule
+```
+
+8 resources per function: log group, function role + 2 policies (job, logs), function, scheduler role + policy,
+schedule. 2 × 8 + 2 (SNS) + 1 (budget) = the 19 of the plan; with `cost_scope = "tag"` +2 (tag activation), with the
+anomaly monitor +2 (monitor, subscription).
+
+**A filtered command can be empty without an error:** `plan … | grep -E '^Plan:|^No changes'` printed nothing with every
+toggle off, because the plan had only an output change (`Changes to Outputs: lambda_functions = {}`), no `Plan:` line
+and no `No changes`. When a filtered output is suspiciously empty: run it without the filter, with `2>&1 | tail`.
+
+### Useful commands (cost guardian)
+
+```bash
+./scripts/cost-guardian.sh plan | apply | test | destroy
+aws sns list-subscriptions-by-topic --topic-arn "$(terraform -chdir=terraform/account output -raw sns_topic_arn)"
+aws logs tail /aws/lambda/<project>-cost-guardian-leftovers --since 1h
+aws scheduler list-schedules --query 'Schedules[].{name:Name,state:State}'
+aws budgets describe-budgets --account-id <account> --query 'Budgets[].{name:BudgetName,spent:CalculatedSpend.ActualSpend.Amount}'
+```
