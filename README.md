@@ -12,7 +12,8 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 - **Infrastructure as Code:** Terraform with remote state in S3, split into separate roots and reusable modules
 - **EKS access the modern way:** access entries instead of the `aws-auth` ConfigMap
 - **Least-privilege pod permissions:** EKS Pod Identity for every component that calls AWS
-- **Platform add-ons:** AWS Load Balancer Controller, Karpenter, Gateway API (Envoy Gateway), EBS CSI driver
+- **Platform add-ons:** AWS Load Balancer Controller, Karpenter, Gateway API (Envoy Gateway), EBS CSI driver with a
+  default gp3 StorageClass, metrics-server
 - **Keyless CI/CD:** GitHub Actions with OIDC federation (no long-lived AWS keys)
 
 ## Repository structure
@@ -233,6 +234,7 @@ git switch main && git pull
 | a pod writes to a PVC                                                    | gp3 StorageClass, EBS CSI driver            |
 | a pod that only fits on a Karpenter node runs                            | Karpenter launches nodes                    |
 | you are cluster admin; a ServiceAccount without RBAC cannot read secrets | access entries, RBAC                        |
+| `kubectl top nodes` returns values                                       | metrics-server (the HPA's source)           |
 
 Everything runs in temporary namespaces and is deleted at the end. `kubectl` works too: `kubectl get pods -A`.
 
@@ -400,9 +402,10 @@ way it is before changing it.
 - [x] **Phase 5:** platform: AWS Load Balancer Controller, Karpenter, Gateway API, default gp3 StorageClass
 - [x] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
 - [x] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
-- [ ] **Phase 7:** GitOps with Argo CD (optional, a toggle)
-- [ ] **Phase 8:** cost guardian: budget, anomaly detection, a check for leftovers (optional, a toggle)
-- [ ] **Phase 9:** observability: metrics and logs (optional, a toggle)
+- [ ] **metrics-server:** always on (the HPA and `kubectl top`), tested in the next live run
+- [ ] **Phase 7:** cost guardian: budget, anomaly detection, a check for leftovers (optional, a toggle)
+- [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle)
+- [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle)
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,
@@ -423,7 +426,3 @@ credentials through OIDC. The CI roles trust only this repository, and each one 
 ## Learning notes
 
 The design decisions and the theory behind them are in [docs/notes.md](docs/notes.md).
-
-The permissions behind the platform (IAM, Kubernetes RBAC, access entries, Pod Identity, OIDC for GitHub Actions)
-are explained in a separate study guide, in Hungarian: [docs/eks-jogosultsagok.md](docs/eks-jogosultsagok.md).
-The `md X.Y` references in the notes and in code comments point to its chapters.

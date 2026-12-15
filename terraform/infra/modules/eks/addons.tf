@@ -19,6 +19,9 @@ locals {
   addons_after_compute = {
     coredns            = { pod_role = null }      # DNS inside the cluster, no AWS calls
     aws-ebs-csi-driver = { pod_role = "ebs-csi" } # EBS volumes for PVCs: its own role (md 9.6)
+    # CPU / memory of pods and nodes (the resource metrics API): what the HPA scales on, and kubectl top.
+    # Always on, no toggle: one small pod. Karpenter does NOT need it (it works from pod requests).
+    metrics-server = { pod_role = null } # no AWS calls
   }
 }
 

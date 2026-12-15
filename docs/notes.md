@@ -2409,3 +2409,42 @@ kubectl get storageclass
 | CI: `Not authorized to perform sts:AssumeRoleWithWebIdentity` | the token's `sub` (e.g. the immutable `owner@id/repo@id` form) does not match the trust policy | `gh api …/oidc/customization/sub` vs `aws iam get-role … Condition`    |
 | PVC `Pending`: `no storage class is set`                      | no default StorageClass                                                                        | `kubectl get storageclass`                                             |
 | VPC delete hangs                                              | security groups (or ENIs) a controller created, left in the VPC                                | `describe-security-groups` / `describe-network-interfaces` by `vpc-id` |
+
+## After live test 1: the order of the next phases, and metrics-server
+
+### The order of the next phases
+
+| Phase | What                                                                                              | Why here                                                                                                                                                                       |
+| ----- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 7     | **cost guardian** (`enable_cost_guardian`): budget, anomaly detection, a scheduled leftover check | a safety net for every live test after it, and the next phases cost more (observability: more memory, EBS volumes). Its own root, `terraform/account/`: the teardown leaves it |
+| 8     | **observability** (`enable_observability`): Prometheus, Grafana, Loki                             | you SEE the cluster: the GitOps phase can be followed on your own dashboards                                                                                                   |
+| 9     | **GitOps** (`enable_gitops`): Argo CD                                                             | it deploys the PROJECT's applications; the platform components stay in Terraform. The closest to a project, so the last                                                        |
+
+_Alternative:_ GitOps before observability, and Argo CD installs the observability stack too ("everything GitOps").
+Not chosen: the platform would be half Terraform, half Argo CD; until now every platform component is Terraform.
+
+Every toggle defaults to `false`, and each phase is tested in both states. The three phases are tested locally one by
+one, then together in one live test; then the notes are compressed, and the guides (`docs/guides/`) are written.
+
+**An MCP server** (an AI assistant's read-only tools for the cluster, metrics, logs and cost) is NOT part of the
+template: maybe a small separate repo, decided only when the template works.
+
+### metrics-server: always on, no toggle
+
+**Karpenter does not use metrics.** It watches for **Pending** pods that fit nowhere because of their **requests**
+(`resources.requests`), and launches a node for them; consolidation also counts requests, not the real CPU use. The
+smoke test proved it: Karpenter worked without any metrics component.
+
+**The HPA does.** A CPU or memory based HorizontalPodAutoscaler reads the Kubernetes **resource metrics API**, served
+by **metrics-server**; `kubectl top` and the VPA use it too. Custom metrics (e.g. requests per second) need Prometheus
+with an adapter, or KEDA: advanced, not in the template.
+
+| Decision                      | Chosen                                              | Alternatives and why not                                                                                       |
+| ----------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| metrics-server: toggle or not | always on                                           | behind `enable_observability`: an HPA would silently not scale without it, and it is one small pod             |
+| How it is installed           | EKS addon (`metrics-server`), with the other addons | its Helm chart: one more release to keep up to date; the addon's version comes with the others (`most_recent`) |
+| Where in the addon order      | AFTER the node group (`addons_after_compute`)       | before: it is a Deployment, with no node it would be `DEGRADED` (phase 3)                                      |
+| IAM                           | none                                                | it reads only the kubelets, no AWS calls (md 9.6)                                                              |
+| Test                          | smoke test 6: `kubectl top nodes` returns values    | only the addon status: `ACTIVE` does not prove that the metrics API answers                                    |
+
+`kubectl get apiservice v1beta1.metrics.k8s.io` shows whether the metrics API is registered and `Available`.
