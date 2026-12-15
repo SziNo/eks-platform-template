@@ -23,16 +23,19 @@ terraform/
 ├── bootstrap/     S3 bucket for the Terraform remote state (its own small, local state)
 ├── infra/         VPC, EKS cluster, node groups, IAM, access entries, add-ons, ECR, GitHub OIDC roles
 ├── platform/      In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API (Envoy Gateway), gp3 StorageClass
+├── account/       Optional cost guardian: budget, anomaly detection, leftover check, AI cost summary (local
+│                  state; set up once, the teardown does not remove it)
 └── modules/       Shared modules used by more than one root: pod-identity-role (AWS permissions for a
                    ServiceAccount), node-role (IAM role of a group of nodes)
 apps/              Empty in the template: your application goes here
 k8s/               Empty in the template: your application's Kubernetes manifests
 .github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
-scripts/           The whole lifecycle: github-setup, apply-all, github-ci-secrets, smoke-test, teardown
+scripts/           The whole lifecycle: github-setup, apply-all, github-ci-secrets, smoke-test, teardown, cost-guardian
 docs/              Learning notes: the "why" behind the design
 ```
 
-Three separate Terraform roots, applied in this order: `bootstrap` → `infra` → `platform` (destroyed in reverse).
+Three separate Terraform roots for the environment, applied in this order: `bootstrap` → `infra` → `platform`
+(destroyed in reverse). A fourth, `account`, is independent of them: set up once, it stays (step 9).
 
 ## Quick start
 
@@ -249,6 +252,41 @@ load balancers), Karpenter nodes, the Gateway (the LB controller deletes its loa
 `platform`, `infra`, the state bucket. At the end it checks what could still cost money (instances, volumes, NAT
 gateways, Elastic IPs, load balancers). Your local files stay ready for the next run.
 
+### 9. Cost guardian (optional, once)
+
+A safety net for the money that stays when the environment is gone: `terraform/account/`, outside `apply-all.sh`
+and `teardown.sh`.
+
+| Part              | What it does                                                                                                                        | Toggle                   |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| budget            | a monthly limit of the project's costs; mails at 50, 80, 100 % and when the forecast passes the limit                               | `enable_budget`          |
+| anomaly detection | a daily mail if costs are unusually high                                                                                            | `enable_anomaly_monitor` |
+| leftover check    | every hour: a mail if a cluster runs longer than `leftover_max_hours`, or billed resources are left without a cluster               | `enable_leftover_check`  |
+| AI summary        | every Monday: the costs of two weeks by service, summarized by a model on Amazon Bedrock (test the model first: see the `.example`) | `enable_cost_ai_summary` |
+
+**Own account or shared account: `cost_scope`.** One switch decides how the budget, the anomaly monitor and the AI
+summary find the project's costs:
+
+| `cost_scope` | Account                                                                 | The costs of the project are                | Anomaly monitor                                                            |
+| ------------ | ----------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------- |
+| `"tag"`      | your own account, or the management account of an AWS Organization      | the `Project` tag (this root activates it)  | the project only: fine to switch on                                        |
+| `"region"`   | a member account of an Organization (a shared learning or work account) | the region (it must be used by nobody else) | the WHOLE account, one per account: leave `enable_anomaly_monitor = false` |
+
+Which one you need: `aws ce list-cost-allocation-tags --tag-keys Project`; an `AccessDeniedException` ("Linked account
+doesn't have access to cost allocation tags") means `"region"`. With `"tag"` on a brand-new account the tag has to
+appear in the billing data first: run an environment once, wait a day, then apply. The leftover check works the same
+in both: it reads the tags of the running resources, and those need no activation.
+
+```bash
+cp terraform/account/terraform.tfvars.example terraform/account/terraform.tfvars   # fill in, cost_scope included
+./scripts/cost-guardian.sh apply     # plan -> y/N -> apply
+# confirm the subscription in the mail AWS sends, then:
+./scripts/cost-guardian.sh test      # the Lambda functions send a mail now
+```
+
+Budgets and anomaly detection work on billing data (hours late); the leftover check looks at what is running (within
+an hour). Cost: a few cents a month (Lambda, one Cost Explorer request a week, the model).
+
 ### Working locally without a remote state
 
 Before the first `apply-all.sh`, or after a teardown, there is no state bucket. To plan anyway:
@@ -403,7 +441,7 @@ way it is before changing it.
 - [x] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
 - [x] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
 - [ ] **metrics-server:** always on (the HPA and `kubectl top`), tested in the next live run
-- [ ] **Phase 7:** cost guardian: budget, anomaly detection, a check for leftovers (optional, a toggle)
+- [ ] **Phase 7:** cost guardian: budget, anomaly detection, a leftover check, an AI cost summary (optional, toggles)
 - [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle)
 - [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle)
 

@@ -46,7 +46,7 @@ jobs:
       # -backend=false: no state access needed for validate, so no AWS credentials either
       - name: terraform validate (every root)
         run: |
-          for root in bootstrap infra platform; do
+          for root in bootstrap infra platform account; do
             echo "::group::terraform/$root"
             terraform -chdir="terraform/$root" init -backend=false -input=false
             terraform -chdir="terraform/$root" validate

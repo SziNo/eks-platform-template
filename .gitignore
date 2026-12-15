@@ -21,6 +21,8 @@ override.tf.json
 *_override.tf.json
 .terraformrc
 terraform.rc
+# Lambda zips made by archive_file (terraform/account/): built again by every plan
+.build/
 # NOTE: .terraform.lock.hcl is NOT ignored on purpose (it pins provider versions)
 
 # ---------- Secrets, keys, cluster access ----------
@@ -31,6 +33,11 @@ terraform.rc
 *.key
 kubeconfig
 *.kubeconfig
+
+# ---------- Python (the Lambda functions of terraform/account/) ----------
+__pycache__/
+*.pyc
+.ruff_cache/
 
 # ---------- Node.js ----------
 node_modules/
