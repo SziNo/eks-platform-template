@@ -2622,6 +2622,37 @@ anomaly monitor +2 (monitor, subscription).
 toggle off, because the plan had only an output change (`Changes to Outputs: lambda_functions = {}`), no `Plan:` line
 and no `No changes`. When a filtered output is suspiciously empty: run it without the filter, with `2>&1 | tail`.
 
+### Tested live (2026-12-15)
+
+| Step                                                     | What it checks                                   | Result                                                                                                                        |
+| -------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `DRY_RUN=1 python leftover_check.py` (a venv with boto3) | the real read calls with my rights, the decision | ✅ no cluster, nothing billed: "nothing to report"                                                                            |
+| `DRY_RUN=1 python cost_summary.py`                       | Cost Explorer by region, the table, Bedrock      | ✅ the table (0.60 USD, 5 services, estimated); ❌ Bedrock: "Model use case details have not been submitted for this account" |
+| `cost-guardian.sh apply`                                 | 19 resources                                     | ✅ 19 added, ~20 s (the two functions 13 and 19 s)                                                                            |
+| subscription confirmed, `list-subscriptions-by-topic`    | the e-mail channel                               | ✅ an ARN, not `PendingConfirmation`                                                                                          |
+| `cost-guardian.sh test`                                  | function roles, code, environment, SNS → mail    | ✅ both `StatusCode 200`, both mails arrived; the summary mail with the table and the Bedrock error in place of the text      |
+| `cost-guardian.sh destroy` + `describe`/`list` per type  | nothing left                                     | ✅ 19 destroyed; no function, schedule, budget, topic (`None` from `describe-budgets` = no budgets at all)                    |
+
+**The Anthropic use case form.** Before the first use of Anthropic models, an AWS account has to submit a short,
+one-time use case form (company or person, website, industry, internal or external users, what it is for): Bedrock
+console → Model catalog → an Anthropic model. It is account-wide (in a shared account it is valid for everyone), free,
+and takes about 15 minutes to become valid. The morning CLI test with the same model answered "OK", the Lambda a few
+hours later got `ResourceNotFoundException`: the exact reason is unknown, the message was clear about the fix.
+
+**The design paid off:** the model failed, the mail still went out, with the real table and the error in place of the
+text. "The numbers from Cost Explorer, the text from the model" means a model error costs only the text.
+
+**What it costs while it runs** (no environment): Lambda, Scheduler, SNS e-mail, logs, the budget: inside the free
+tiers (in an Organization the free tier is shared by its accounts). The only real item: one Cost Explorer request a
+week (0.01 USD) for the AI summary, about 0.05 USD a month, plus a fraction of a cent of model use. With
+`enable_cost_ai_summary = false`: practically 0. `cost-guardian.sh destroy` removes everything, the subscription too; the
+next apply needs a new confirmation. Kept running, it protects exactly when the environment is (or should be) gone;
+destroyed together with the environment, that protection is gone too.
+
+**Local test without changing the system Python:** Ubuntu does not let pip install into it (`externally-managed-environment`),
+so a virtual environment outside the repo: `python3 -m venv ~/.venvs/aws && ~/.venvs/aws/bin/pip install boto3`, then
+`~/.venvs/aws/bin/python <file>.py`.
+
 ### Useful commands (cost guardian)
 
 ```bash
