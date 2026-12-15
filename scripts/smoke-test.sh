@@ -8,6 +8,7 @@
 #   3. storage:   PVC -> gp3 StorageClass -> EBS CSI driver (its Pod Identity role) -> pod (md 9.6)
 #   4. Karpenter: a pod that may only run on a Karpenter node -> a new EC2 node           (md 13.4)
 #   5. access:    you are cluster admin; a ServiceAccount without RBAC can do nothing    (md 7, 12)
+#   6. metrics:   metrics-server answers: kubectl top nodes (what the HPA scales on)      (md 9.6)
 #
 # Usage:  ./scripts/smoke-test.sh                    # all tests
 #         ./scripts/smoke-test.sh --skip-karpenter   # without test 4 (no extra EC2 node)
@@ -197,6 +198,21 @@ if [ "$(kubectl auth can-i list secrets -n kube-system --as="system:serviceaccou
   pass "a ServiceAccount without RBAC cannot list secrets in kube-system"
 else
   fail_test "the default ServiceAccount of $NS can list secrets in kube-system"
+fi
+
+# ---------- 6. Metrics ----------
+# metrics-server collects the first values about a minute after it starts: wait up to 2 minutes.
+log "6. Metrics: kubectl top nodes"
+top=""
+for _ in $(seq 1 12); do
+  top=$(kubectl top nodes --no-headers 2> /dev/null || true)
+  [ -n "$top" ] && break
+  sleep 10
+done
+if [ -n "$top" ]; then
+  pass "metrics-server answers ($(wc -l <<< "$top") nodes in kubectl top)"
+else
+  fail_test "no node metrics in 2 minutes (kubectl get apiservice v1beta1.metrics.k8s.io; kubectl -n kube-system logs deploy/metrics-server)"
 fi
 
 # ---------- Result ----------
