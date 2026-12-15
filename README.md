@@ -423,3 +423,7 @@ credentials through OIDC. The CI roles trust only this repository, and each one 
 ## Learning notes
 
 The design decisions and the theory behind them are in [docs/notes.md](docs/notes.md).
+
+The permissions behind the platform (IAM, Kubernetes RBAC, access entries, Pod Identity, OIDC for GitHub Actions)
+are explained in a separate study guide, in Hungarian: [docs/eks-jogosultsagok.md](docs/eks-jogosultsagok.md).
+The `md X.Y` references in the notes and in code comments point to its chapters.
