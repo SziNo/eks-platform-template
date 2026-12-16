@@ -1,0 +1,284 @@
+# Scripts 02. The scripts, one by one
+
+Every script uses the helpers of `lib/common.sh` (guide `01-bash-and-common.md`): `log`, `info`, `warn`, `fail`,
+`require_*`, `confirm`, `tfvar`, `tf`, `tf_apply`. Here: what each script does, in which order, and why.
+
+## The problem
+
+What has to be done in the same order every time, or in every new repository, is a script, not a list of manual
+steps. A list can be skipped, mistyped or done in the wrong order; a script checks its preconditions, asks at the right
+moments, and can be started again after a failure.
+
+## The pieces
+
+| Script                 | When                                                                                | AWS?              | Asks                                          |
+| ---------------------- | ----------------------------------------------------------------------------------- | ----------------- | --------------------------------------------- |
+| `github-setup.sh`      | once per repository                                                                 | no                | nothing (idempotent)                          |
+| `apply-all.sh`         | every build                                                                         | yes               | `y/N` per root, and once for the cost         |
+| `github-ci-secrets.sh` | after the first infra apply (`apply-all.sh` offers it); again after a tfvars change | reads outputs     | nothing                                       |
+| `smoke-test.sh`        | after a build                                                                       | reads the cluster | nothing                                       |
+| `teardown.sh`          | at the end                                                                          | yes               | once: type the project name                   |
+| `cost-guardian.sh`     | once, independently (months)                                                        | yes               | `y/N` for apply, the project name for destroy |
+
+## The picture
+
+```mermaid
+flowchart LR
+    NEW["new repo"] --> GS["github-setup.sh<br/>(once)"]
+    GS --> TV["fill in the tfvars"]
+    TV --> AA["apply-all.sh<br/>bootstrap → infra → CI? → platform"]
+    AA --> ST["smoke-test.sh<br/>tests 1-8"]
+    ST --> TD["teardown.sh<br/>10 steps"]
+    TD -. "next time" .-> AA
+    AA -. "offers" .-> GCS["github-ci-secrets.sh"]
+    TD -. "calls --disable" .-> GCS
+    CG["cost-guardian.sh<br/>apply · test · destroy"] -. "independent" .-> AA
+```
+
+## `github-setup.sh`: the repository's settings
+
+A template copies files, not settings. This script sets them, and can be run again any time (it creates or updates).
+
+| Step | What                                                                                                               | Why                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| 1    | secret scanning, push protection, Dependabot alerts and fixes                                                      | catch a leaked key, known vulnerabilities        |
+| 2    | `GITHUB_TOKEN` read-only; workflows may not approve PRs; fork PRs need approval                                    | least privilege on the GitHub side               |
+| 3    | ruleset `protect-main`: no deletion, no force push, PR required, squash only, 4 checks required, branch up to date | the only way to `main` is a checked PR           |
+| 4    | environment `production`: you as reviewer, admins cannot bypass, only `main`                                       | the real lock on the admin role                  |
+| 5    | variables `AWS_REGION`, `PROJECT_NAME` (from the infra tfvars)                                                     | the workflows need them before any tfvars exists |
+
+```bash
+checks_json=$(printf '%s\n' "${REQUIRED_CHECKS[@]}" \
+  | jq -R --argjson app "$ACTIONS_APP_ID" '{context: ., integration_id: $app}' | jq -s .)
+
+ruleset_id=$(gh api "repos/$REPO/rulesets" | jq -r --arg name "$RULESET_NAME" '.[] | select(.name == $name) | .id')
+if [ -n "$ruleset_id" ]; then
+  gh api -X PUT "repos/$REPO/rulesets/$ruleset_id" --input - --silent <<< "$ruleset_json"   # update
+else
+  gh api -X POST "repos/$REPO/rulesets" --input - --silent <<< "$ruleset_json"              # create
+fi
+```
+
+- **Idempotent create-or-update:** look it up by name; `PUT` if it exists, `POST` if not. A second `POST` would create
+  a duplicate ruleset.
+- **JSON built with `jq -n --arg`**, never by gluing strings: quoting is always right.
+- **`integration_id`** binds each required check to the GitHub Actions app: nothing else can paint a check with the
+  same name green.
+- **`--input -` with `<<<`:** the JSON goes in through stdin.
+
+## `apply-all.sh`: build everything
+
+```text
+0. checks          tools · the three tfvars · same project / owner / region · my identity in the admin list (warn)
+                   my IP in public_access_cidrs · the OIDC subject vs GitHub · free Elastic IPs · the CI tfvars copy
+   cost            ~0.5 USD/hour · the cost guardian installed? (warn) · "Build the whole environment now?" [y/N]
+1. bootstrap       init · tf_apply (the state bucket)
+   remote state    override removed (stop if a local state has resources) · backend.hcl written · init -reconfigure
+2. infra           tf_apply (~20 minutes) · cluster_name equal in infra and platform · kubeconfig · nodes Ready
+3. GitHub CI       "Connect GitHub Actions now?" [y/N] → github-ci-secrets.sh
+4. platform        tf_apply · wait for the LB Controller, Karpenter, Envoy Gateway · the Gateway Programmed
+5. summary         nodes · pods that are not Running · the Gateway address
+```
+
+**Step 0 fails early**, everything that would break 20 minutes later:
+
+```bash
+my_ip=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
+grep -qF "\"$my_ip/32\"" "$INFRA/terraform.tfvars" \
+  || fail "your public IP $my_ip/32 is not in public_access_cidrs (terraform/infra/terraform.tfvars): update it first"
+```
+
+```bash
+oidc_sub=$(gh api "repos/$repo/actions/oidc/customization/sub")
+expected=$(jq -r --arg r "$repo" '.sub_claim_prefix // ("repo:" + $r)' <<< "$oidc_sub")
+[ "$oidc_prefix" = "$expected" ] \
+  || fail "github_oidc_subject_prefix is \"$oidc_prefix\", but $repo sends \"$expected\": the CI roles would refuse every token"
+```
+
+```bash
+eip_free=$(( ${eip_quota%.*} - eip_used + eip_ours ))     # ours do not count: on a re-run they exist already
+[ "$eip_free" -ge "$nat_count" ] || fail "only $eip_free Elastic IP(s) free in $region …"
+```
+
+- **The IP check:** the EKS endpoint accepts only `public_access_cidrs`; with a new home IP the platform root could
+  not reach the cluster after a 20-minute infra apply.
+- **The OIDC check** is live test 1's lesson: a value GitHub decides is compared with GitHub's answer.
+- **The Elastic IP check:** the quota is shared by the whole account; without it the network would fail half-built.
+
+**The switch to the remote state:**
+
+```bash
+if [ -f "$dir/backend_override.tf" ]; then
+  if [ -f "$dir/terraform.tfstate" ] && [ "$(jq '.resources | length' "$dir/terraform.tfstate")" -gt 0 ]; then
+    fail "$dir/terraform.tfstate has resources: something was applied in local mode. Destroy it there first."
+  fi
+  rm -f "$dir/backend_override.tf" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
+fi
+cat > "$dir/backend.hcl" << EOF2
+bucket = "$bucket"
+region = "$region"
+EOF2
+tf "$root" init -input=false -reconfigure -backend-config=backend.hcl
+```
+
+- **The safety stop:** deleting the override after a local **apply** would lose that state and orphan the resources.
+- **`backend.hcl` is generated:** derived data from the bootstrap output, never typed by hand.
+- **Safe to run again:** Terraform skips what exists; `tf_apply` asks nothing when a root has no changes.
+
+## `github-ci-secrets.sh`: connect or disconnect CI
+
+```bash
+roles=$(tf infra output -json ci_role_arns 2> /dev/null) || fail "no ci_role_arns output: apply terraform/infra first"
+plan_arn=$(jq -r '.plan' <<< "$roles")
+# ...
+gh secret set AWS_ROLE_PLAN_ARN     --repo "$REPO" --body "$plan_arn"
+gh secret set INFRA_TFVARS          --repo "$REPO" < "$tfvars"            # the whole file, from stdin
+gh secret set AWS_ROLE_APPLY_ARN --env production --repo "$REPO" --body "$apply_arn"
+gh variable set INFRA_TFVARS_SHA256 --repo "$REPO" --body "$(tfvars_hash)"
+gh variable set CI_AWS_ENABLED      --repo "$REPO" --body true           # LAST: the switch
+```
+
+| Where                    | Secrets                                                                      | Read by                                                              |
+| ------------------------ | ---------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| repository               | `AWS_ROLE_PLAN_ARN`, `AWS_ROLE_ECR_PUSH_ARN`, `STATE_BUCKET`, `INFRA_TFVARS` | the plan and push jobs (no environment: their `sub` must not change) |
+| environment `production` | `AWS_ROLE_APPLY_ARN`, `STATE_BUCKET`, `INFRA_TFVARS`                         | only the approved apply job                                          |
+
+- **The switch comes last:** if anything above failed, the AWS jobs stay off.
+- **Values are never printed:** only names; a secret can never be read back anyway.
+- **A secret is a copy:** after a tfvars change, run it again (`apply-all.sh` warns with the hash check).
+- **`--disable`** (called by `teardown.sh`): `CI_AWS_ENABLED=false` first, then every secret deleted. After a teardown
+  they would point to roles and a bucket that no longer exist.
+
+## `smoke-test.sh`: does the platform work?
+
+```text
+1. traffic       HTTPRoute (Host: smoke.example) → Gateway → Envoy → NLB → pod: HTTP 200 (up to 5 minutes)
+2. isolation     a route from a namespace WITHOUT gateway-access=true → Accepted=False
+3. storage       a PVC without storageClassName + a pod that writes to it (default gp3, EBS CSI and its role)
+4. Karpenter     a pod with nodeSelector karpenter.sh/nodepool=default → a new node (skip: --skip-karpenter)
+5. access        I am cluster admin; a ServiceAccount without RBAC cannot list secrets
+6. metrics       kubectl top nodes has values (up to 2 minutes)
+7. observability (only if the monitoring namespace exists) Prometheus targets up · Loki has kube-system logs · Grafana healthy
+8. GitOps        (only if the argocd namespace exists) Argo CD /healthz · the ApplicationSet read the repo
+```
+
+```bash
+results=()
+failed=0
+pass()      { results+=("PASS  $1"); info "PASS: $1"; }
+fail_test() { results+=("FAIL  $1"); warn "FAIL: $1"; failed=1; }   # NOT fail: the other tests still run
+
+cleanup() {
+  kubectl delete namespace "$NS" "$NS_DENIED" --ignore-not-found --wait=false > /dev/null || true
+}
+trap cleanup EXIT                                         # also after a failure or Ctrl+C
+
+# ... the tests ...
+printf '    %s\n' "${results[@]}"
+exit "$failed"                                            # 0 only if every test passed
+```
+
+- **`fail_test`, not `fail`:** a failed test is collected, and the script goes on; the exit code at the end says
+  whether everything passed.
+- **Temporary namespaces, always cleaned up** by the `trap`.
+- **Images pinned by digest** (`image:tag@sha256:…`): a tag can be moved.
+- **Tests 3 and 2 test the defaults and the denials:** a test that names `gp3` would not have found the missing
+  default StorageClass (live test 1); a test of "may" without "may not" proves half of a permission.
+- **Tests 7 and 8 use the API server's service proxy** (`kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/…`):
+  no port-forward process to start and stop; it needs the `services/proxy` right, which an admin has.
+
+## `teardown.sh`: everything down, in the right order
+
+One question at the start (type the project name), then it runs alone for about 20-25 minutes.
+
+| Step | What                                                                                                           | Why here                                                                            |
+| ---- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| 1    | `github-ci-secrets.sh --disable`                                                                               | no CI run against a disappearing environment                                        |
+| 2    | Argo CD's ApplicationSets and Applications, then every project namespace (not `KEEP_NAMESPACES`)               | Argo CD would recreate them; PVCs and load balancers go while their controllers run |
+| 3    | Karpenter NodePools, then wait for the instances                                                               | they are not in the state                                                           |
+| 4    | the Gateways, then wait for the NLB and its security groups                                                    | the LB Controller deletes the SGs a little after the NLB                            |
+| 5    | `terraform destroy` platform                                                                                   | the controllers go only now                                                         |
+| 6    | leftover check: load balancers, instances (stop), volumes (wait, then warn), LB Controller SGs (delete, retry) | they would block the VPC delete                                                     |
+| 7    | `terraform destroy` infra                                                                                      | –                                                                                   |
+| 8    | the state bucket through a temporary override file                                                             | `prevent_destroy` cannot take a variable                                            |
+| 9    | kubeconfig entries removed, `backend_override.tf` back                                                         | local mode again                                                                    |
+| 10   | report: what still costs money; the cost guardian reminder                                                     | exact checks by type first, the lagging tagging API last                            |
+
+```bash
+KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring argocd"
+for ns in $(kubectl get namespaces -o jsonpath='{.items[*].metadata.name}'); do
+  [[ " $KEEP_NAMESPACES " == *" $ns "* ]] && continue      # a platform namespace: Terraform deletes it
+  kubectl delete namespace "$ns" --timeout=10m
+done
+```
+
+```bash
+trap "rm -f '$TEARDOWN_OVERRIDE'" EXIT                    # removed even if a step fails
+cat > "$TEARDOWN_OVERRIDE" << 'EOF2'
+resource "aws_s3_bucket" "tfstate" {
+  force_destroy = true
+  lifecycle {
+    prevent_destroy = false
+  }
+}
+EOF2
+tf bootstrap apply -input=false -auto-approve -target=aws_s3_bucket.tfstate
+tf bootstrap destroy -input=false -auto-approve
+```
+
+- **The rule behind the order:** delete what a controller created **while that controller still runs**, and wait for
+  the result, not for the command (live test 1, problem 3).
+- **Every step checks first** (does the cluster exist? the bucket? the CRD?): a teardown interrupted at any point can
+  be started again.
+- **`-auto-approve` here, but not in `apply-all.sh`:** the one deliberate confirmation (the project name) covers the
+  whole teardown; sitting next to a 20-minute run to press `y` ten times would add nothing.
+- **The `KEEP_NAMESPACES` list** must match `platform_namespaces` in `terraform/platform/modules/gitops/apps.tf`.
+
+## `cost-guardian.sh`: its own life cycle
+
+```bash
+case "${1:-}" in
+  plan)    init; tf account plan -input=false ;;
+  apply)   init; tf_apply account ;;                          # then confirm the subscription mail
+  test)    # each function with {"test": true}: a mail even if all is well
+           for name in $(jq -r '.[]' <<< "$functions"); do
+             aws lambda invoke --function-name "$name" --cli-binary-format raw-in-base64-out \
+               --payload '{"test": true}' /dev/stdout | jq -c . || true
+           done ;;
+  destroy) read -r -p "Type the project name to confirm: " answer
+           [ "$answer" = "$project" ] || fail "not confirmed: nothing was removed"
+           init; tf account destroy -input=false -auto-approve ;;
+  *)       fail "usage: $0 plan | apply | test | destroy" ;;
+esac
+```
+
+- **It refuses to run** if `project_name`, `owner` or `region` differ from the infra tfvars: it would watch another
+  project's resources.
+- **Never part of `apply-all.sh` or `teardown.sh`:** it must keep running when the environment is gone. They only
+  remind (`cost_guardian_installed`).
+
+## Check it
+
+```bash
+bash -n scripts/*.sh scripts/lib/common.sh && (cd scripts && shellcheck -x ./*.sh lib/*.sh)
+./scripts/github-setup.sh                         # a second run: "updated", "already there"
+./scripts/smoke-test.sh --skip-karpenter          # 7 PASS lines (8 with GitOps), exit code 0
+echo $?
+```
+
+## When it fails
+
+| Symptom                                                                | Meaning                                                                                            |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `apply-all.sh`: "your public IP … is not in public_access_cidrs"       | a new IP: update the infra tfvars (and run `github-ci-secrets.sh` afterwards)                      |
+| `apply-all.sh`: "… has resources: something was applied in local mode" | an apply ran with the override: destroy it in local mode first                                     |
+| `apply-all.sh`: "github_oidc_subject_prefix is …, but … sends …"       | set the prefix to what GitHub sends                                                                |
+| `teardown.sh` stops at step 6 with load balancers or instances         | a controller could not clean up: delete them (the message lists them), then run it again           |
+| `teardown.sh` warns about unattached volumes                           | a PVC's volume was left: check and delete it (billed)                                              |
+| `smoke-test.sh` test 1 times out                                       | the NLB's DNS or targets need more time, or the Gateway has no address (guide `infrastructure/08`) |
+
+## More
+
+- `01-bash-and-common.md`: every construct and helper used here.
+- `docs/notes.md`: "Lifecycle scripts", "Live test 1".
+- The infrastructure guides: what each step builds or deletes.
