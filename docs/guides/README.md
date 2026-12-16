@@ -12,7 +12,7 @@ Three documents, three questions:
 
 ```mermaid
 flowchart LR
-    A["infrastructure/<br/>00 → 11"] --> B["ci-cd/<br/>01 → 03"]
+    A["infrastructure/<br/>00 → 11"] --> B["ci-cd/<br/>01 → 04"]
     A --> C["scripts/<br/>01 → 02"]
     B --> D["questions/<br/>check yourself"]
     C --> D
@@ -40,6 +40,7 @@ read the other guides. The CI/CD and the scripts guides assume you know what the
 | `ci-cd/`          | [01-how-to-think.md](ci-cd/01-how-to-think.md)                                | how to design CI/CD for infrastructure and for an application              |
 |                   | [02-the-workflows.md](ci-cd/02-the-workflows.md)                              | the workflows of this repo and how they work together                      |
 |                   | [03-worked-example.md](ci-cd/03-worked-example.md)                            | from zero: an ECR module and its GitHub Actions workflow                   |
+|                   | [04-push-vs-gitops.md](ci-cd/04-push-vs-gitops.md)                            | deploying an app: GitHub Actions (push) or Argo CD (pull), with examples   |
 | `scripts/`        | [01-bash-and-common.md](scripts/01-bash-and-common.md)                        | the bash used in the scripts, every helper of `lib/common.sh`              |
 |                   | [02-the-scripts.md](scripts/02-the-scripts.md)                                | each script: what it does, in which order, and why                         |
 | `questions/`      | [check-questions.md](questions/check-questions.md)                            | questions per topic, the answers folded                                    |
