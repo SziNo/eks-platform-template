@@ -63,16 +63,16 @@ flowchart LR
 
 Ugyanez táblázatban, ez a „térkép”, amire az anyag minden része visszautal:
 
-| Ki (source) | Kihez (target) | Ki vagy? (authentication) | Mit tehetsz? (authorization) | Fejezet |
-| --- | --- | --- | --- | --- |
-| **Ember vagy CI** | AWS API | IAM user vagy role | IAM policy | 4 |
-| **Ember vagy CI** | Kubernetes API | IAM identitás → **access entry** | **access policy** vagy **RBAC** | 7 |
-| **Pod** | Kubernetes API | **ServiceAccount token** | **RBAC** | 5 |
-| **Pod** | AWS API | **IRSA** vagy **Pod Identity** (a ServiceAccounthoz kötött IAM role) | a role IAM policyjai | 9 |
-| **Node** (kubelet) | Kubernetes API | node IAM role → **`EC2_LINUX` access entry** | beépített **Node Authorizer** | 8 |
-| **Node** | AWS API | node IAM role (**instance profile**) | a node role IAM policyjai | 8 |
-| **Az EKS control plane** | AWS API | **cluster IAM role** | `AmazonEKSClusterPolicy` | 6 |
-| **Külső rendszer** (GitHub Actions) | AWS API | **OIDC federation** | a role IAM policyjai | 10 |
+| Ki (source)                         | Kihez (target) | Ki vagy? (authentication)                                            | Mit tehetsz? (authorization)    | Fejezet |
+| ----------------------------------- | -------------- | -------------------------------------------------------------------- | ------------------------------- | ------- |
+| **Ember vagy CI**                   | AWS API        | IAM user vagy role                                                   | IAM policy                      | 4       |
+| **Ember vagy CI**                   | Kubernetes API | IAM identitás → **access entry**                                     | **access policy** vagy **RBAC** | 7       |
+| **Pod**                             | Kubernetes API | **ServiceAccount token**                                             | **RBAC**                        | 5       |
+| **Pod**                             | AWS API        | **IRSA** vagy **Pod Identity** (a ServiceAccounthoz kötött IAM role) | a role IAM policyjai            | 9       |
+| **Node** (kubelet)                  | Kubernetes API | node IAM role → **`EC2_LINUX` access entry**                         | beépített **Node Authorizer**   | 8       |
+| **Node**                            | AWS API        | node IAM role (**instance profile**)                                 | a node role IAM policyjai       | 8       |
+| **Az EKS control plane**            | AWS API        | **cluster IAM role**                                                 | `AmazonEKSClusterPolicy`        | 6       |
+| **Külső rendszer** (GitHub Actions) | AWS API        | **OIDC federation**                                                  | a role IAM policyjai            | 10      |
 
 **Egy mondatban:** az **IAM** az AWS kapuja, az **RBAC** a Kubernetesé. Az **access entry** a híd, ami egy AWS-es identitást beenged a Kubernetesbe; az **IRSA** és a **Pod Identity** a fordított híd, ami egy podnak AWS-es identitást ad.
 
@@ -80,7 +80,7 @@ Ugyanez táblázatban, ez a „térkép”, amire az anyag minden része visszau
 
 ## 2. A gondolkodási keret: a négy kérdés
 
-Egy projekt jogosultsági tervezése mindig két kérdésből indul: **ki kivel kommunikál**, és **ott mit tehet meg**. (Ez a *threat modeling*, vagyis fenyegetésmodellezés egyik alaplépése.) A módszer egyszerű: rajzold fel a komponenseket, és minden kapcsolatot egy nyíllal a kezdeményezőtől (*source*) a cél (*target*) felé. Minden nyílra négy kérdés:
+Egy projekt jogosultsági tervezése mindig két kérdésből indul: **ki kivel kommunikál**, és **ott mit tehet meg**. (Ez a _threat modeling_, vagyis fenyegetésmodellezés egyik alaplépése.) A módszer egyszerű: rajzold fel a komponenseket, és minden kapcsolatot egy nyíllal a kezdeményezőtől (_source_) a cél (_target_) felé. Minden nyílra négy kérdés:
 
 1. **Mi a source és mi a target?** Ki kezdeményezi a kapcsolatot, és mit hív: egy **API**-t (Kubernetes API, AWS API), vagy egy másik podot / gépet?
 2. **Network:** eljut-e oda a csomag? Route table, NAT gateway, security group, NetworkPolicy.
@@ -93,31 +93,31 @@ A **3. és 4. kérdés csak akkor merül fel, ha a target ellenőrzi**. A Kubern
 
 **A hibaüzenet megmondja, melyik kapunál akadt el a kérés:**
 
-| Tünet | Melyik kapu | Tipikus ok |
-| --- | --- | --- |
-| **Timeout** (sokáig vár, aztán elhasal) | Network | security group, NACL, route table, NAT, NetworkPolicy; vagy egy pod nem éri el az IMDS-t (hop limit) |
-| **Connection refused** | Network rendben, de a porton nem hallgat semmi | rossz port, nem fut a folyamat |
-| **`401 Unauthorized`**, „You must be logged in to the server” | Authentication | hiányzó access entry, rossz AWS profil, lejárt token |
-| **`403 Forbidden`**, „cannot list resource … in API group …” | Kubernetes authorization | kevés RBAC jog vagy rossz access policy scope |
-| **`AccessDenied`**, „is not authorized to perform: …” | AWS authorization (vagy authentication) | hiányzó IAM policy, vagy a pod rossz role-lal (pl. a node role-lal) hív |
+| Tünet                                                         | Melyik kapu                                    | Tipikus ok                                                                                           |
+| ------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Timeout** (sokáig vár, aztán elhasal)                       | Network                                        | security group, NACL, route table, NAT, NetworkPolicy; vagy egy pod nem éri el az IMDS-t (hop limit) |
+| **Connection refused**                                        | Network rendben, de a porton nem hallgat semmi | rossz port, nem fut a folyamat                                                                       |
+| **`401 Unauthorized`**, „You must be logged in to the server” | Authentication                                 | hiányzó access entry, rossz AWS profil, lejárt token                                                 |
+| **`403 Forbidden`**, „cannot list resource … in API group …”  | Kubernetes authorization                       | kevés RBAC jog vagy rossz access policy scope                                                        |
+| **`AccessDenied`**, „is not authorized to perform: …”         | AWS authorization (vagy authentication)        | hiányzó IAM policy, vagy a pod rossz role-lal (pl. a node role-lal) hív                              |
 
 ---
 
 ## 3. Alapfogalmak, amik mindenhol előjönnek
 
-| Fogalom | Mit jelent | Példa |
-| --- | --- | --- |
-| **Identity** (identitás) | Akinek a nevében egy kérés érkezik | egy IAM role, egy ServiceAccount, egy Kubernetes user |
-| **Principal** | Az az identitás (role, user, account vagy AWS szolgáltatás), amelyik egy AWS kérést küld, és akinek a nevében az AWS a jogosultságot ellenőrzi | `arn:aws:iam::123456789012:role/developer`, `ec2.amazonaws.com` |
-| **Credential** | A hitelesítő adat, amivel egy identitás igazolja magát | jelszó, access key, ideiglenes kulcs, token |
-| **Token** | Egy aláírt, általában rövid életű „igazolvány” | a ServiceAccount token, egy OIDC token, az `aws eks get-token` eredménye |
-| **Authentication** | Ki vagy? Az identitás ellenőrzése | az EKS ellenőrzi az IAM tokenedet |
-| **Authorization** | Mit tehetsz? A jog ellenőrzése | az RBAC megnézi, listázhatsz-e podokat |
-| **STS** (Security Token Service) | Az az AWS szolgáltatás, ami egy role felvételekor az **ideiglenes kulcsokat** kiadja | `sts:AssumeRole`, `sts:AssumeRoleWithWebIdentity` |
-| **OIDC** (OpenID Connect) | Egy szabványos protokoll, amivel egy rendszer (az **issuer**, a token-kiadó) aláírt tokeneket ad ki, és egy másik rendszer ezeket ellenőrizni tudja | token-kiadók: az EKS cluster (`https://oidc.eks.<régió>.amazonaws.com/id/<ID>`), a GitHub Actions (`https://token.actions.githubusercontent.com`) |
-| **Federation** | Amikor egy **külső** rendszer identitásaiban (tokenjeiben) megbízol, ahelyett hogy saját usert hoznál létre nekik | GitHub Actions → AWS, IRSA |
-| **ARN** (Amazon Resource Name) | Egy AWS resource, identitás vagy policy egyedi azonosítója (4.2: principal, policy és resource ARN) | `arn:aws:iam::123456789012:role/my-role` |
-| **Least privilege** | Mindenki csak annyi jogot kapjon, amennyi a feladatához kell | a LB controller csak a saját load balancereit törölheti |
+| Fogalom                          | Mit jelent                                                                                                                                          | Példa                                                                                                                                             |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Identity** (identitás)         | Akinek a nevében egy kérés érkezik                                                                                                                  | egy IAM role, egy ServiceAccount, egy Kubernetes user                                                                                             |
+| **Principal**                    | Az az identitás (role, user, account vagy AWS szolgáltatás), amelyik egy AWS kérést küld, és akinek a nevében az AWS a jogosultságot ellenőrzi      | `arn:aws:iam::123456789012:role/developer`, `ec2.amazonaws.com`                                                                                   |
+| **Credential**                   | A hitelesítő adat, amivel egy identitás igazolja magát                                                                                              | jelszó, access key, ideiglenes kulcs, token                                                                                                       |
+| **Token**                        | Egy aláírt, általában rövid életű „igazolvány”                                                                                                      | a ServiceAccount token, egy OIDC token, az `aws eks get-token` eredménye                                                                          |
+| **Authentication**               | Ki vagy? Az identitás ellenőrzése                                                                                                                   | az EKS ellenőrzi az IAM tokenedet                                                                                                                 |
+| **Authorization**                | Mit tehetsz? A jog ellenőrzése                                                                                                                      | az RBAC megnézi, listázhatsz-e podokat                                                                                                            |
+| **STS** (Security Token Service) | Az az AWS szolgáltatás, ami egy role felvételekor az **ideiglenes kulcsokat** kiadja                                                                | `sts:AssumeRole`, `sts:AssumeRoleWithWebIdentity`                                                                                                 |
+| **OIDC** (OpenID Connect)        | Egy szabványos protokoll, amivel egy rendszer (az **issuer**, a token-kiadó) aláírt tokeneket ad ki, és egy másik rendszer ezeket ellenőrizni tudja | token-kiadók: az EKS cluster (`https://oidc.eks.<régió>.amazonaws.com/id/<ID>`), a GitHub Actions (`https://token.actions.githubusercontent.com`) |
+| **Federation**                   | Amikor egy **külső** rendszer identitásaiban (tokenjeiben) megbízol, ahelyett hogy saját usert hoznál létre nekik                                   | GitHub Actions → AWS, IRSA                                                                                                                        |
+| **ARN** (Amazon Resource Name)   | Egy AWS resource, identitás vagy policy egyedi azonosítója (4.2: principal, policy és resource ARN)                                                 | `arn:aws:iam::123456789012:role/my-role`                                                                                                          |
+| **Least privilege**              | Mindenki csak annyi jogot kapjon, amennyi a feladatához kell                                                                                        | a LB controller csak a saját load balancereit törölheti                                                                                           |
 
 **Principal a policyban:** trust policyban és resource-based policyban (pl. S3 bucket policy) a `Principal` mező mondja meg, **ki** kapja a jogot; egy role-ra vagy userre **csatolt** policyban nincs ilyen mező, ott az a principal, **akire a policyt csatolod**.
 
@@ -131,13 +131,13 @@ A **3. és 4. kérdés csak akkor merül fel, ha a target ellenőrzi**. A Kubern
 
 ### 4.1 Az identitások
 
-| Identitás | Mi ez | Credential | EKS-es példa |
-| --- | --- | --- | --- |
-| **IAM user** | Egy tartós identitás egy embernek vagy programnak | Állandó: jelszó, access key | A saját usered egy tanuló accountban (élesben inkább SSO) |
-| **IAM group** | Userek gyűjteménye; a groupra tett policy minden tagra érvényes | Nincs (nem tud belépni, és nem lehet egy access entry principalja) | `Developers` group a konzolos jogokhoz |
-| **IAM role** | **Felvehető** identitás, ideiglenes kulccsal | Ideiglenes, az STS-től | node role, LB controller role, CI role, `developer` role |
-| **AWS service principal** | Egy AWS szolgáltatás, mint „aki” felvehet egy role-t | – | `eks.amazonaws.com`, `ec2.amazonaws.com`, `pods.eks.amazonaws.com` |
-| **Federated principal** | Egy külső identity provider (OIDC vagy SAML) identitásai | A külső rendszer tokenje | az EKS cluster OIDC providere (IRSA), a GitHub OIDC providere |
+| Identitás                 | Mi ez                                                           | Credential                                                         | EKS-es példa                                                       |
+| ------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| **IAM user**              | Egy tartós identitás egy embernek vagy programnak               | Állandó: jelszó, access key                                        | A saját usered egy tanuló accountban (élesben inkább SSO)          |
+| **IAM group**             | Userek gyűjteménye; a groupra tett policy minden tagra érvényes | Nincs (nem tud belépni, és nem lehet egy access entry principalja) | `Developers` group a konzolos jogokhoz                             |
+| **IAM role**              | **Felvehető** identitás, ideiglenes kulccsal                    | Ideiglenes, az STS-től                                             | node role, LB controller role, CI role, `developer` role           |
+| **AWS service principal** | Egy AWS szolgáltatás, mint „aki” felvehet egy role-t            | –                                                                  | `eks.amazonaws.com`, `ec2.amazonaws.com`, `pods.eks.amazonaws.com` |
+| **Federated principal**   | Egy külső identity provider (OIDC vagy SAML) identitásai        | A külső rendszer tokenje                                           | az EKS cluster OIDC providere (IRSA), a GitHub OIDC providere      |
 
 **EKS-en szinte minden IAM role.** Userrel legfeljebb te jelentkezel be egy tanuló accountban; élesben az emberek is role-t vesznek fel (SSO-n át), a gépek, podok és CI rendszerek pedig kizárólag role-t.
 
@@ -189,25 +189,25 @@ resource "aws_iam_role_policy_attachment" "node" {
 
 **Mi micsoda ebben a példában?** Az `aws_iam_role` sort könnyű customer managed policynak nézni, mert „mi hozzuk létre”, de az egy **role** (identitás), a „customer managed” csak policyra vonatkozik (4.3):
 
-| Mi | Terraform | Ki hozza létre | Milyen fajta |
-| --- | --- | --- | --- |
-| A role maga | `aws_iam_role` | te | identitás (nem policy) |
-| A trust policy | a role `assume_role_policy` mezője | te | a role-ba épített resource-based policy (4.3) |
-| A két permission policy | `aws_iam_role_policy_attachment` | az AWS | AWS managed policy |
+| Mi                      | Terraform                          | Ki hozza létre | Milyen fajta                                  |
+| ----------------------- | ---------------------------------- | -------------- | --------------------------------------------- |
+| A role maga             | `aws_iam_role`                     | te             | identitás (nem policy)                        |
+| A trust policy          | a role `assume_role_policy` mezője | te             | a role-ba épített resource-based policy (4.3) |
+| A két permission policy | `aws_iam_role_policy_attachment`   | az AWS         | AWS managed policy                            |
 
 A trust policy azért nem customer managed, bár te írod, mert **nem önálló objektum**: nincs saját ARN-je, nem csatolható máshova, a role-lal együtt születik és törlődik. A `data "aws_iam_policy_document"` csak JSON-t állít elő HCL-ből, magában semmit nem hoz létre. A konzolon: a role **Trust relationships** füle a trust policy, a **Permissions** füle a csatolt policyk („AWS managed” felirattal).
 
 **Miért néz ki másképp a két `data "aws_iam_policy_document"`?** Mindkettőt ugyanaz a data source gyártja (HCL-ből JSON-t), de a tartalmuk más, mert más kérdésre felelnek:
 
-| | Trust policy dokumentum | Permission policy dokumentum |
-| --- | --- | --- |
-| Hova kerül a JSON | `aws_iam_role` → `assume_role_policy` | `aws_iam_policy` (customer managed) vagy `aws_iam_role_policy` (inline) |
-| `principals` blokk | **van**: KI veheti fel a role-t | **nincs**: a principal az, akire a policyt csatolod (3. fejezet) |
-| `actions` | csak `sts:AssumeRole`, `sts:AssumeRoleWithWebIdentity`, `sts:TagSession` | amit a role tehet: `ecr:PutImage`, `s3:PutObject` … |
-| `resources` | nincs (maga a role az erőforrás) | MIN: resource ARN-ek, vagy `"*"` |
-| `condition` | nagyon gyakori (`:sub`, `:aud`) | lehet (tag, `aws:SecureTransport` …) |
+|                    | Trust policy dokumentum                                                  | Permission policy dokumentum                                            |
+| ------------------ | ------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Hova kerül a JSON  | `aws_iam_role` → `assume_role_policy`                                    | `aws_iam_policy` (customer managed) vagy `aws_iam_role_policy` (inline) |
+| `principals` blokk | **van**: KI veheti fel a role-t                                          | **nincs**: a principal az, akire a policyt csatolod (3. fejezet)        |
+| `actions`          | csak `sts:AssumeRole`, `sts:AssumeRoleWithWebIdentity`, `sts:TagSession` | amit a role tehet: `ecr:PutImage`, `s3:PutObject` …                     |
+| `resources`        | nincs (maga a role az erőforrás)                                         | MIN: resource ARN-ek, vagy `"*"`                                        |
+| `condition`        | nagyon gyakori (`:sub`, `:aud`)                                          | lehet (tag, `aws:SecureTransport` …)                                    |
 
-*Példa a projektből (eks-platform-template, 4. fázis):* a GitHub CI role trust dokumentumában `principals { type = "Federated" … }` és két `condition` van, a permission dokumentumban csak `actions` és `resources`:
+_Példa a projektből (eks-platform-template, 4. fázis):_ a GitHub CI role trust dokumentumában `principals { type = "Federated" … }` és két `condition` van, a permission dokumentumban csak `actions` és `resources`:
 
 ```hcl
 # Trust: KI (a GitHub egy konkrét repójának tokenje)
@@ -234,28 +234,28 @@ data "aws_iam_policy_document" "ecr_push" {
 
 **Háromféle ARN, három kérdés:** egy policyban a `Principal` (KI) végrehajthatja az `Action`-t (MIT) a `Resource`-on (MIN). A policy ARN ezek egyike sem: csak egy policy objektum címe, a MIT a policy belsejében van.
 
-| ARN | Mit azonosít | Példa | Hol szerepel |
-| --- | --- | --- | --- |
-| **Principal ARN** | KI: egy identitás (role, user, account) | `arn:aws:iam::123456789012:role/my-cluster-node` | trust policy és resource-based policy `Principal` mezője; `aws_eks_access_entry.principal_arn` |
-| **Policy ARN** | egy policy objektum címe (a tartalma mondja meg a MIT) | `arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy` | `aws_iam_role_policy_attachment.policy_arn` |
-| **Resource ARN** | MIN: az erőforrás, amin a művelet történik | `arn:aws:ecr:eu-west-1:123456789012:repository/service-a` | a policy `Resource` mezője |
+| ARN               | Mit azonosít                                           | Példa                                                     | Hol szerepel                                                                                   |
+| ----------------- | ------------------------------------------------------ | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Principal ARN** | KI: egy identitás (role, user, account)                | `arn:aws:iam::123456789012:role/my-cluster-node`          | trust policy és resource-based policy `Principal` mezője; `aws_eks_access_entry.principal_arn` |
+| **Policy ARN**    | egy policy objektum címe (a tartalma mondja meg a MIT) | `arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy`       | `aws_iam_role_policy_attachment.policy_arn`                                                    |
+| **Resource ARN**  | MIN: az erőforrás, amin a művelet történik             | `arn:aws:ecr:eu-west-1:123456789012:repository/service-a` | a policy `Resource` mezője                                                                     |
 
 **A trust policy principal típusai:**
 
-| `type` | Kit jelent | Action | Példa |
-| --- | --- | --- | --- |
-| `Service` | Egy AWS szolgáltatás | `sts:AssumeRole` (Pod Identitynél és az újabb EKS funkcióknál + `sts:TagSession`) | `ec2.amazonaws.com` (node), `eks.amazonaws.com` (cluster), `pods.eks.amazonaws.com` (Pod Identity) |
-| `AWS` | Egy IAM user, role vagy egy egész account | `sts:AssumeRole` | egy admin role felvétele egy másik accountból |
-| `Federated` | Egy külső OIDC / SAML provider identitásai | `sts:AssumeRoleWithWebIdentity` (OIDC) | IRSA (a cluster OIDC providere), GitHub Actions |
+| `type`      | Kit jelent                                 | Action                                                                            | Példa                                                                                              |
+| ----------- | ------------------------------------------ | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `Service`   | Egy AWS szolgáltatás                       | `sts:AssumeRole` (Pod Identitynél és az újabb EKS funkcióknál + `sts:TagSession`) | `ec2.amazonaws.com` (node), `eks.amazonaws.com` (cluster), `pods.eks.amazonaws.com` (Pod Identity) |
+| `AWS`       | Egy IAM user, role vagy egy egész account  | `sts:AssumeRole`                                                                  | egy admin role felvétele egy másik accountból                                                      |
+| `Federated` | Egy külső OIDC / SAML provider identitásai | `sts:AssumeRoleWithWebIdentity` (OIDC)                                            | IRSA (a cluster OIDC providere), GitHub Actions                                                    |
 
 **Az STS actionök:**
 
-| Action | Ki használja | Megjegyzés |
-| --- | --- | --- |
-| `sts:AssumeRole` | AWS service principalok, IAM userek és role-ok | A „normál” role felvétel |
-| `sts:AssumeRoleWithWebIdentity` | Egy külső OIDC identitás, egy tokennel | IRSA és GitHub Actions; a trust policyban **mindig** `:sub` és `:aud` condition kell |
-| `sts:TagSession` | Pod Identity és más szolgáltatások | Session tagek csatolása a felvételkor; a trust policyban engedni kell |
-| `sts:GetCallerIdentity` | Bárki | „Ki vagyok?”: `aws sts get-caller-identity`; nem kell hozzá jog |
+| Action                          | Ki használja                                   | Megjegyzés                                                                           |
+| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `sts:AssumeRole`                | AWS service principalok, IAM userek és role-ok | A „normál” role felvétel                                                             |
+| `sts:AssumeRoleWithWebIdentity` | Egy külső OIDC identitás, egy tokennel         | IRSA és GitHub Actions; a trust policyban **mindig** `:sub` és `:aud` condition kell |
+| `sts:TagSession`                | Pod Identity és más szolgáltatások             | Session tagek csatolása a felvételkor; a trust policyban engedni kell                |
+| `sts:GetCallerIdentity`         | Bárki                                          | „Ki vagyok?”: `aws sts get-caller-identity`; nem kell hozzá jog                      |
 
 ### 4.3 A policyk fajtái
 
@@ -266,11 +266,11 @@ data "aws_iam_policy_document" "ecr_push" {
 
 **Ki kezeli a policyt (az identity-based policyk három formája):**
 
-| Forma | Terraform | Mikor jó |
-| --- | --- | --- |
-| **AWS managed policy** | csak csatolod: `arn:aws:iam::aws:policy/...` | Szabványos feladatokhoz, amit az AWS karbantart: `AmazonEKSClusterPolicy`, `AmazonEKSWorkerNodePolicy`, `AmazonEBSCSIDriverPolicy`, `AmazonSSMManagedInstanceCore` |
-| **Customer managed policy** | `aws_iam_policy` + attachment | Saját, újrahasznosítható policy, több role-hoz is csatolható (pl. az LB controller hivatalos JSON-ja, vagy „olvasás a `my-app-*` bucketekből”) |
-| **Inline policy** | `aws_iam_role_policy` | Egy role-hoz szorosan tartozó, nem újrahasznosítandó, kis jog; a role-lal együtt törlődik |
+| Forma                       | Terraform                                    | Mikor jó                                                                                                                                                           |
+| --------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **AWS managed policy**      | csak csatolod: `arn:aws:iam::aws:policy/...` | Szabványos feladatokhoz, amit az AWS karbantart: `AmazonEKSClusterPolicy`, `AmazonEKSWorkerNodePolicy`, `AmazonEBSCSIDriverPolicy`, `AmazonSSMManagedInstanceCore` |
+| **Customer managed policy** | `aws_iam_policy` + attachment                | Saját, újrahasznosítható policy, több role-hoz is csatolható (pl. az LB controller hivatalos JSON-ja, vagy „olvasás a `my-app-*` bucketekből”)                     |
+| **Inline policy**           | `aws_iam_role_policy`                        | Egy role-hoz szorosan tartozó, nem újrahasznosítandó, kis jog; a role-lal együtt törlődik                                                                          |
 
 **A csatolás nem dönti el a fajtát:** minden managed policyt csatolni kell, a sajátodat is. A fajta azon múlik, **ki hozta létre és ki tartja karban** a policyt, és ez az ARN-ből látszik: `arn:aws:iam::`**`aws`**`:policy/...` az AWS-é, `arn:aws:iam::123456789012:policy/...` (a saját account ID-ddel) a tiéd.
 
@@ -302,15 +302,15 @@ resource "aws_iam_role_policy" "app_extra" {
 
 **Vigyázat, a két Terraform név nagyon hasonlít, de mást jelent:** az `aws_iam_role_policy_attachment` egy **már létező, önálló** (AWS vagy customer managed) policyt **csatol**, és csak egy `policy_arn`-t kap; az `aws_iam_role_policy` maga **a policy tartalma** (egy `policy` JSON), ami a role-on belül él, ARN nélkül.
 
-*Példák a projektből (eks-platform-template), melyik mikor:*
+_Példák a projektből (eks-platform-template), melyik mikor:_
 
-| Jog | Forma | Miért ez |
-| --- | --- | --- |
-| A node role alap policyjai (`AmazonEKSWorkerNodePolicy`, `AmazonEC2ContainerRegistryPullOnly`, SSM) | AWS managed, `…_attachment` | Szabványos feladat, az AWS karbantartja |
-| A CI plan role `ReadOnlyAccess`-e, az apply role `AdministratorAccess`-e | AWS managed, `…_attachment` | Szabványos jogcsomagok |
-| A plan role joga a `*.tflock` fájlok írására | **inline** (`aws_iam_role_policy`) | Egy role-hoz tartozik, szűk, nem újrahasznosítandó |
-| Az ecr-push role push joga a saját repókra | **inline** | Ugyanaz: egyetlen role-é, a projekt repóinak ARN-jeire szabva |
-| Az LB controller hivatalos policy JSON-ja (5. fázis) | customer managed (`aws_iam_policy` + attachment) | Hosszú, saját objektumként kezelhető, verzióval cserélhető |
+| Jog                                                                                                 | Forma                                            | Miért ez                                                      |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- |
+| A node role alap policyjai (`AmazonEKSWorkerNodePolicy`, `AmazonEC2ContainerRegistryPullOnly`, SSM) | AWS managed, `…_attachment`                      | Szabványos feladat, az AWS karbantartja                       |
+| A CI plan role `ReadOnlyAccess`-e, az apply role `AdministratorAccess`-e                            | AWS managed, `…_attachment`                      | Szabványos jogcsomagok                                        |
+| A plan role joga a `*.tflock` fájlok írására                                                        | **inline** (`aws_iam_role_policy`)               | Egy role-hoz tartozik, szűk, nem újrahasznosítandó            |
+| Az ecr-push role push joga a saját repókra                                                          | **inline**                                       | Ugyanaz: egyetlen role-é, a projekt repóinak ARN-jeire szabva |
+| Az LB controller hivatalos policy JSON-ja (5. fázis)                                                | customer managed (`aws_iam_policy` + attachment) | Hosszú, saját objektumként kezelhető, verzióval cserélhető    |
 
 **A határokat húzó policyk** (ezek **nem adnak** jogot, csak **felső korlátot** szabnak):
 
@@ -320,13 +320,13 @@ resource "aws_iam_role_policy" "app_extra" {
 
 **Méretkorlátok, amik csak az applynál derülnek ki** (a `validate` és a `plan` nem jelzi őket):
 
-| Korlát | Érték (alapértelmezett AWS kvóta) | Mit jelent a gyakorlatban |
-| --- | --- | --- |
-| Egy managed policy mérete | legfeljebb **6144 karakter** (szóközök nélkül) | Egy hosszú, sok conditionös policyt több policyra kell bontani |
-| Csatolt managed policyk egy role-on | **10** (kérésre 20-ig emelhető) | A felbontásnak is van határa |
-| Inline policyk együttes mérete egy role-on | **10 240 karakter** | Hosszú jogot inkább managed policyba tegyél |
+| Korlát                                     | Érték (alapértelmezett AWS kvóta)              | Mit jelent a gyakorlatban                                      |
+| ------------------------------------------ | ---------------------------------------------- | -------------------------------------------------------------- |
+| Egy managed policy mérete                  | legfeljebb **6144 karakter** (szóközök nélkül) | Egy hosszú, sok conditionös policyt több policyra kell bontani |
+| Csatolt managed policyk egy role-on        | **10** (kérésre 20-ig emelhető)                | A felbontásnak is van határa                                   |
+| Inline policyk együttes mérete egy role-on | **10 240 karakter**                            | Hosszú jogot inkább managed policyba tegyél                    |
 
-*Példa a projektből (eks-platform-template, 5. fázis):* a Karpenter controller 18 statementje egyetlen policyban túllépné a 6144 karaktert, és az apply `LimitExceeded: Cannot exceed quota for PolicySize: 6144` hibával állna meg. Ezért **hat** customer managed policyra bontottuk, felelősség szerint, ugyanúgy, ahogy a hivatalos Karpenter CloudFormation sablon is teszi (`node-lifecycle`, `iam-integration`, `eks-integration`, `interruption`, `zonal-shift`, `resource-discovery`). Mellékhatásként olvashatóbb is: a konzolon egy pillantással látszik, mit tud a controller.
+_Példa a projektből (eks-platform-template, 5. fázis):_ a Karpenter controller 18 statementje egyetlen policyban túllépné a 6144 karaktert, és az apply `LimitExceeded: Cannot exceed quota for PolicySize: 6144` hibával állna meg. Ezért **hat** customer managed policyra bontottuk, felelősség szerint, ugyanúgy, ahogy a hivatalos Karpenter CloudFormation sablon is teszi (`node-lifecycle`, `iam-integration`, `eks-integration`, `interruption`, `zonal-shift`, `resource-discovery`). Mellékhatásként olvashatóbb is: a konzolon egy pillantással látszik, mit tud a controller.
 
 ### 4.4 A kiértékelés: mikor engedélyezett egy kérés?
 
@@ -362,7 +362,7 @@ A `Condition` egy policy statementet feltételhez köt. EKS-en két helyen nagyo
 
 A `Null … "false"` jelentése: a tag **nem hiányzik**, vagyis csak az LB controller által létrehozott (megjelölt) load balancert törölheti. Szigorúbb, ha a tag **értékét** is a cluster nevéhez kötöd (`StringEquals` … `[var.cluster_name]`), így egy másik cluster controllerének erőforrásaihoz sem nyúlhat ugyanabban az accountban.
 
-**Még egy gyakori eset: condition egy resource-based policy explicit Deny-jában.** *Példa a projektből (a Terraform state bucket policyja, 0. fázis):* minden olyan kérést tilt, ami nem HTTPS-en jön. Mivel explicit Deny, még egy admint is megállít (4.4).
+**Még egy gyakori eset: condition egy resource-based policy explicit Deny-jában.** _Példa a projektből (a Terraform state bucket policyja, 0. fázis):_ minden olyan kérést tilt, ami nem HTTPS-en jön. Mivel explicit Deny, még egy admint is megállít (4.4).
 
 ```hcl
 statement {
@@ -388,27 +388,27 @@ Két tanulság: (1) a bucket és az objektumai **két külön resource ARN** (4.
 
 **A tag alapú szűkítés kulcsai és operátorai,** ahogy a hivatalos LB controller és Karpenter policykban előjönnek:
 
-| Kulcs / operátor | Mit jelent |
-| --- | --- |
-| `aws:RequestTag/<kulcs>` | a tag, amit a **kérés** rá akar tenni egy **új** erőforrásra (létrehozáskor) |
-| `aws:ResourceTag/<kulcs>` | a tag, ami **már rajta van** egy meglévő erőforráson (módosításkor, törléskor) |
-| `Null` + `"false"` / `"true"` | a tag **jelen van** / **hiányzik** |
-| `StringEquals` / `StringLike` | pontos egyezés / minta `*`-gal (pl. „a nodepool tag létezik”: `StringLike … "*"`) |
-| `StringEqualsIfExists` | csak akkor ellenőriz, ha a kulcs egyáltalán szerepel a kérésben |
-| `ForAllValues:StringEquals` + `aws:TagKeys` | a kérésben szereplő **minden** tag kulcsnak a listában kell lennie |
-| `aws:RequestedRegion` | régióra szűkít; ott jó, ahol az action nem szűkíthető erőforrásra (pl. `ec2:Describe*`) |
+| Kulcs / operátor                            | Mit jelent                                                                              |
+| ------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `aws:RequestTag/<kulcs>`                    | a tag, amit a **kérés** rá akar tenni egy **új** erőforrásra (létrehozáskor)            |
+| `aws:ResourceTag/<kulcs>`                   | a tag, ami **már rajta van** egy meglévő erőforráson (módosításkor, törléskor)          |
+| `Null` + `"false"` / `"true"`               | a tag **jelen van** / **hiányzik**                                                      |
+| `StringEquals` / `StringLike`               | pontos egyezés / minta `*`-gal (pl. „a nodepool tag létezik”: `StringLike … "*"`)       |
+| `StringEqualsIfExists`                      | csak akkor ellenőriz, ha a kulcs egyáltalán szerepel a kérésben                         |
+| `ForAllValues:StringEquals` + `aws:TagKeys` | a kérésben szereplő **minden** tag kulcsnak a listában kell lennie                      |
+| `aws:RequestedRegion`                       | régióra szűkít; ott jó, ahol az action nem szűkíthető erőforrásra (pl. `ec2:Describe*`) |
 
 A minta mindkét controllernél ugyanaz: **létrehozni csak megjelölve lehet** (`aws:RequestTag`), **módosítani és törölni csak azt, ami már meg van jelölve** (`aws:ResourceTag`), és a `aws:TagKeys` megakadályozza, hogy egy idegen erőforrásra utólag ráírja a saját tagjét, és azt „sajátjaként” törölje.
 
-**A saját tagjeid (pl. `Project`, `Owner`) nem jutnak el maguktól a controllerek erőforrásaira.** A Terraform AWS providerének `default_tags`-e csak arra kerül rá, amit **maga a Terraform** hoz létre. Amit egy controller hoz létre futás közben, a saját API-hívásaival, arról a Terraform nem tud, ezért a tageket a controllernek kell átadni. *Példa a projektből (az első éles futás előtt és után):*
+**A saját tagjeid (pl. `Project`, `Owner`) nem jutnak el maguktól a controllerek erőforrásaira.** A Terraform AWS providerének `default_tags`-e csak arra kerül rá, amit **maga a Terraform** hoz létre. Amit egy controller hoz létre futás közben, a saját API-hívásaival, arról a Terraform nem tud, ezért a tageket a controllernek kell átadni. _Példa a projektből (az első éles futás előtt és után):_
 
-| Ki hozza létre | Mit | Honnan kapja a tageket |
-| --- | --- | --- |
-| Terraform | VPC, EKS, IAM, S3, NAT … | a provider `default_tags`-e |
-| LB controller | NLB, listener, target group, security groupok | a Helm `defaultTags` értéke |
-| Karpenter | EC2 példányok és a köteteik | az `EC2NodeClass` `spec.tags` mezője |
-| EBS CSI driver | a PVC-k kötetei | az addon konfigurációja: `controller.extraVolumeTags` |
-| Managed node group (EKS + Auto Scaling) | a system node-ok és a köteteik | a launch template `tag_specifications` blokkjai (`instance`, `volume`); a `default_tags` csak magára a launch template-re kerül |
+| Ki hozza létre                          | Mit                                           | Honnan kapja a tageket                                                                                                          |
+| --------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Terraform                               | VPC, EKS, IAM, S3, NAT …                      | a provider `default_tags`-e                                                                                                     |
+| LB controller                           | NLB, listener, target group, security groupok | a Helm `defaultTags` értéke                                                                                                     |
+| Karpenter                               | EC2 példányok és a köteteik                   | az `EC2NodeClass` `spec.tags` mezője                                                                                            |
+| EBS CSI driver                          | a PVC-k kötetei                               | az addon konfigurációja: `controller.extraVolumeTags`                                                                           |
+| Managed node group (EKS + Auto Scaling) | a system node-ok és a köteteik                | a launch template `tag_specifications` blokkjai (`instance`, `volume`); a `default_tags` csak magára a launch template-re kerül |
 
 A controllerek **saját** tagjei (pl. `elbv2.k8s.aws/cluster`, `karpenter.sh/nodepool`) ettől függetlenül rákerülnek: azokra a policyk szűkítése épül (lásd fent). A te tagjeid a **megtaláláshoz** és a **számlához** kellenek (16. fejezet), nem a jogosultsághoz.
 
@@ -420,7 +420,7 @@ Egy fogalom, ami EKS-en (főleg Karpenternél) előjön, és elsőre zavaró: ha
 
 **A hívó és a használó identitás nem ugyanaz.** A `PassRole` (és pl. az `eks:CreatePodIdentityAssociation`) annak kell, **aki az API-t hívja** és a role-t hozzárendeli (pl. a Terraform a te nevedben, egy CI role, egy controller), **nem** annak, aki utána a role-t használja (a pod, az EC2 példány). Ezért nem látod ezeket a jogokat egy pod role policyjában: a Terraform kód **használja** őket, nem **adja**. Kódba akkor kerülnek, ha egy szűkebb identitásnak kell megengedni a továbbadást.
 
-*Példa: egy fejlesztői role, ami a saját appjainak Pod Identity role-t rendelhet, de csak a saját role-jait, és csak Pod Identitynek (9.3):*
+_Példa: egy fejlesztői role, ami a saját appjainak Pod Identity role-t rendelhet, de csak a saját role-jait, és csak Pod Identitynek (9.3):_
 
 ```hcl
 statement {
@@ -448,12 +448,12 @@ PassRole nélkül ugyanez a fejlesztő a `vpc-cni` role-t, vagy egy admin role-t
 
 A Kubernetesben kétféle identitás van, és nagyon máshogy működnek:
 
-| | **User és group** (emberek, CI) | **ServiceAccount** (programok a podokban) |
-| --- | --- | --- |
-| Van róla objektum a clusterben? | **Nincs.** Nincs „User” típusú objektum; a felhasználó nevét és groupjait egy **authenticator** mondja meg a bejelentkezéskor (EKS-en: az access entry) | **Van:** `kind: ServiceAccount`, egy namespace-ben |
-| Honnan jön | EKS-en az IAM identitásodból, az access entryn át (7. fejezet) | A pod `spec.serviceAccountName` mezőjéből; ha nincs megadva, a namespace `default` ServiceAccountja |
-| Credential | Az `aws eks get-token` által készített token | Egy **projected ServiceAccount token** (rövid életű, automatikusan megújuló, aláírt token), amit a kubelet a podba mountol: `/var/run/secrets/kubernetes.io/serviceaccount/token` |
-| Kubernetes neve | amit az access entry ad (pl. az IAM ARN-ből képzett név) | `system:serviceaccount:<namespace>:<név>` |
+|                                 | **User és group** (emberek, CI)                                                                                                                         | **ServiceAccount** (programok a podokban)                                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Van róla objektum a clusterben? | **Nincs.** Nincs „User” típusú objektum; a felhasználó nevét és groupjait egy **authenticator** mondja meg a bejelentkezéskor (EKS-en: az access entry) | **Van:** `kind: ServiceAccount`, egy namespace-ben                                                                                                                                |
+| Honnan jön                      | EKS-en az IAM identitásodból, az access entryn át (7. fejezet)                                                                                          | A pod `spec.serviceAccountName` mezőjéből; ha nincs megadva, a namespace `default` ServiceAccountja                                                                               |
+| Credential                      | Az `aws eks get-token` által készített token                                                                                                            | Egy **projected ServiceAccount token** (rövid életű, automatikusan megújuló, aláírt token), amit a kubelet a podba mountol: `/var/run/secrets/kubernetes.io/serviceaccount/token` |
+| Kubernetes neve                 | amit az access entry ad (pl. az IAM ARN-ből képzett név)                                                                                                | `system:serviceaccount:<namespace>:<név>`                                                                                                                                         |
 
 **Hétköznapi nyelven:** a ServiceAccount egy **belépőkártya egy programnak**. Ha egy podban futó programnak beszélnie kell a Kubernetesszel (pl. listáznia kell a podokat), ezzel igazolja, kicsoda. Önmagában semmilyen jogot nem ad; a jogokat az RBAC köti hozzá. EKS-en pedig ugyanez a ServiceAccount a „horgony”, amihez egy **IAM role-t** lehet kötni (9. fejezet), így ugyanaz a kártya az AWS ajtóit is nyithatja.
 
@@ -461,10 +461,10 @@ A Kubernetesben kétféle identitás van, és nagyon máshogy működnek:
 
 Az **RBAC** (Role-Based Access Control, szerepkör alapú hozzáférés-szabályozás) a Kubernetes saját authorization rendszere. Négy objektumból áll, két kérdésre:
 
-| | Egy namespace-ben | Az egész clusterben |
-| --- | --- | --- |
-| **MIT lehet csinálni** | `Role` | `ClusterRole` |
-| **KINEK adjuk** | `RoleBinding` | `ClusterRoleBinding` |
+|                        | Egy namespace-ben | Az egész clusterben  |
+| ---------------------- | ----------------- | -------------------- |
+| **MIT lehet csinálni** | `Role`            | `ClusterRole`        |
+| **KINEK adjuk**        | `RoleBinding`     | `ClusterRoleBinding` |
 
 Egy szabály (`rule`) három részből áll: **`apiGroups`** (melyik API csoport: `""` a core, pl. pods, services; `apps` a deployments; `gateway.networking.k8s.io` a Gateway API), **`resources`** (milyen objektumok), **`verbs`** (mit: `get`, `list`, `watch`, `create`, `update`, `patch`, `delete`).
 
@@ -546,12 +546,12 @@ flowchart TB
     SAx -- "4. IRSA / Pod Identity: ServiceAccount → IAM role" --> PR
 ```
 
-| # | Híd | Irány | Mire jó | Fejezet |
-| --- | --- | --- | --- | --- |
-| 1 | **Cluster IAM role** | EKS control plane → AWS | Az EKS (az AWS által üzemeltetett control plane) kezelhessen dolgokat a VPC-dben (pl. hálózati interfészek) | lent |
-| 2 | **Node IAM role** + **instance profile** + **`EC2_LINUX` access entry** | node → AWS, node → Kubernetes | A node csatlakozzon a clusterhez, húzzon image-et, kezelje a pod IP-ket | 8 |
-| 3 | **Access entry** (+ access policy vagy RBAC) | AWS identitás → Kubernetes | Emberek és CI beléphessenek a clusterbe | 7 |
-| 4 | **IRSA** vagy **Pod Identity** | ServiceAccount → AWS | Egy pod a saját, szűk IAM role-jával hívhassa az AWS-t | 9 |
+| #   | Híd                                                                     | Irány                         | Mire jó                                                                                                     | Fejezet |
+| --- | ----------------------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------- | ------- |
+| 1   | **Cluster IAM role**                                                    | EKS control plane → AWS       | Az EKS (az AWS által üzemeltetett control plane) kezelhessen dolgokat a VPC-dben (pl. hálózati interfészek) | lent    |
+| 2   | **Node IAM role** + **instance profile** + **`EC2_LINUX` access entry** | node → AWS, node → Kubernetes | A node csatlakozzon a clusterhez, húzzon image-et, kezelje a pod IP-ket                                     | 8       |
+| 3   | **Access entry** (+ access policy vagy RBAC)                            | AWS identitás → Kubernetes    | Emberek és CI beléphessenek a clusterbe                                                                     | 7       |
+| 4   | **IRSA** vagy **Pod Identity**                                          | ServiceAccount → AWS          | Egy pod a saját, szűk IAM role-jával hívhassa az AWS-t                                                      | 9       |
 
 ### 6.1 A cluster IAM role
 
@@ -635,7 +635,7 @@ sequenceDiagram
 
 **Fontos:** egy IAM policy (pl. `AdministratorAccess`) **nem ad jogot a clusterben**. Lehetsz teljes AWS admin, ha nincs access entryd, a `kubectl` `401`-et ad. A két világ jogai függetlenek; az access entry a híd.
 
-**A Terraform `helm` és `kubernetes` providere ugyanígy lép be,** mint a `kubectl`: nem egy elmentett tokennel, hanem minden kérésnél egy friss tokennel, a **futtató** aktuális AWS identitásából. Ezért kell access entry annak is, aki (vagy ami, pl. a CI apply role) a platform rootot futtatja. *Példa a projektből:*
+**A Terraform `helm` és `kubernetes` providere ugyanígy lép be,** mint a `kubectl`: nem egy elmentett tokennel, hanem minden kérésnél egy friss tokennel, a **futtató** aktuális AWS identitásából. Ezért kell access entry annak is, aki (vagy ami, pl. a CI apply role) a platform rootot futtatja. _Példa a projektből:_
 
 ```hcl
 data "aws_eks_cluster" "this" {
@@ -655,16 +655,16 @@ provider "kubernetes" {
 
 A token kb. 15 percig érvényes; az `exec` minden híváskor újat kér. A helm provider 3.x-ben ugyanezt egy `kubernetes = { … }` **objektumként** kapja (nem blokként).
 
-*A projektben (6. fázis óta):* a platform rootot **csak helyben** futtatod, a CI nem. Az EKS API publikus végpontja csak a te IP-det engedi (`public_access_cidrs`), így egy GitHub runner el sem érné; ezért a CI apply role-ja nem kap access entryt (least privilege, 10.2).
+_A projektben (6. fázis óta):_ a platform rootot **csak helyben** futtatod, a CI nem. Az EKS API publikus végpontja csak a te IP-det engedi (`public_access_cidrs`), így egy GitHub runner el sem érné; ezért a CI apply role-ja nem kap access entryt (least privilege, 10.2).
 
 ### 7.2 Access policyk: az AWS kész jogcsomagjai
 
-| Access policy | Mit tehet | Kubernetes megfelelője |
-| --- | --- | --- |
-| `AmazonEKSClusterAdminPolicy` | Mindent, az egész clusterben | `cluster-admin` |
-| `AmazonEKSAdminPolicy` | Szinte mindent (a jogok kiosztását is); namespace-re szűkíthető | `admin` |
-| `AmazonEKSEditPolicy` | Objektumokat módosíthat, jogokat (RBAC) nem adhat | `edit` |
-| `AmazonEKSViewPolicy` | Csak olvasás (Secretek nélkül) | `view` |
+| Access policy                 | Mit tehet                                                       | Kubernetes megfelelője |
+| ----------------------------- | --------------------------------------------------------------- | ---------------------- |
+| `AmazonEKSClusterAdminPolicy` | Mindent, az egész clusterben                                    | `cluster-admin`        |
+| `AmazonEKSAdminPolicy`        | Szinte mindent (a jogok kiosztását is); namespace-re szűkíthető | `admin`                |
+| `AmazonEKSEditPolicy`         | Objektumokat módosíthat, jogokat (RBAC) nem adhat               | `edit`                 |
+| `AmazonEKSViewPolicy`         | Csak olvasás (Secretek nélkül)                                  | `view`                 |
 
 (Van még néhány speciális access policy, pl. az Auto Mode node-jaihoz; a teljes listát az `aws eks list-access-policies` adja.)
 
@@ -738,14 +738,14 @@ IAM role (oncall) → access entry (kubernetes_groups = ["oncall"]) → ClusterR
 
 ### 7.4 Mikor melyiket?
 
-| Helyzet | Megoldás | Miért |
-| --- | --- | --- |
-| Platform adminok (a cluster üzemeltetői) | access entry + `AmazonEKSClusterAdminPolicy`, `cluster` scope | Mindenhez hozzá kell férniük; RBAC írása felesleges |
-| A Terraform / CI pipeline, ami Helm chartokat és Kubernetes objektumokat telepít | access entry + `AmazonEKSClusterAdminPolicy` (vagy szűkebb, ha csak bizonyos namespace-ekbe deployol) | A chartok ClusterRole-okat és CRD-ket is létrehoznak, ehhez admin kell |
-| Egy csapat fejlesztői, a saját namespace-ükben | access entry + `AmazonEKSEditPolicy`, `namespace` scope | Egy sorral megoldható, RBAC nélkül |
-| Auditorok, támogatók, akiknek csak nézniük kell | access entry + `AmazonEKSViewPolicy` | Csak olvasás |
-| On-call, aki olvas és újraindít, de nem módosít | `kubernetes_groups` + saját ClusterRole | Ilyen „méret” nincs az access policyk között |
-| Fejlesztők, akik **HTTPRoute**-ot hozhatnak létre, de **Gateway**-t nem (Gateway API) | `kubernetes_groups` + saját Role (13.6) | A Gateway API szerepkörei finom RBAC-ot igényelnek |
+| Helyzet                                                                               | Megoldás                                                                                              | Miért                                                                  |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Platform adminok (a cluster üzemeltetői)                                              | access entry + `AmazonEKSClusterAdminPolicy`, `cluster` scope                                         | Mindenhez hozzá kell férniük; RBAC írása felesleges                    |
+| A Terraform / CI pipeline, ami Helm chartokat és Kubernetes objektumokat telepít      | access entry + `AmazonEKSClusterAdminPolicy` (vagy szűkebb, ha csak bizonyos namespace-ekbe deployol) | A chartok ClusterRole-okat és CRD-ket is létrehoznak, ehhez admin kell |
+| Egy csapat fejlesztői, a saját namespace-ükben                                        | access entry + `AmazonEKSEditPolicy`, `namespace` scope                                               | Egy sorral megoldható, RBAC nélkül                                     |
+| Auditorok, támogatók, akiknek csak nézniük kell                                       | access entry + `AmazonEKSViewPolicy`                                                                  | Csak olvasás                                                           |
+| On-call, aki olvas és újraindít, de nem módosít                                       | `kubernetes_groups` + saját ClusterRole                                                               | Ilyen „méret” nincs az access policyk között                           |
+| Fejlesztők, akik **HTTPRoute**-ot hozhatnak létre, de **Gateway**-t nem (Gateway API) | `kubernetes_groups` + saját Role (13.6)                                                               | A Gateway API szerepkörei finom RBAC-ot igényelnek                     |
 
 **Ökölszabály:** amíg egy access policy pontosan elég, azt használd (kevesebb kód, az AWS-ben egy helyen látszik, a CloudTrail naplózza). RBAC-ot akkor írj, ha a négy méret egyike sem illik.
 
@@ -753,11 +753,11 @@ IAM role (oncall) → access entry (kubernetes_groups = ["oncall"]) → ClusterR
 
 Az `aws_eks_cluster` `access_config` blokkjában:
 
-| `authentication_mode` | Jelentés |
-| --- | --- |
-| `API` | **Csak access entry** (új clusternél ezt válaszd) |
-| `API_AND_CONFIG_MAP` | Mindkettő, átmenetileg (migrációhoz) |
-| `CONFIG_MAP` | Csak a régi `aws-auth` ConfigMap |
+| `authentication_mode` | Jelentés                                          |
+| --------------------- | ------------------------------------------------- |
+| `API`                 | **Csak access entry** (új clusternél ezt válaszd) |
+| `API_AND_CONFIG_MAP`  | Mindkettő, átmenetileg (migrációhoz)              |
+| `CONFIG_MAP`          | Csak a régi `aws-auth` ConfigMap                  |
 
 A régi módszer egy ConfigMap volt a `kube-system` namespace-ben (`aws-auth`), ami IAM identitásokat Kubernetes userekhez és groupokhoz kötött (`mapRoles`, `mapUsers`; az admin a `system:masters` groupot kapta). Azért váltották le, mert a clusteren belül, `kubectl`-lel szerkesztett YAML volt: egy elírás **mindenkit kizárhatott**, köztük a node-okat is, és nem látszott az AWS-ben. Az access entry AWS API objektum: Terraformmal kezelhető, és a CloudTrail naplózza. Régi leírásokban és interjúkon még gyakran előjön, ezért jó felismerni.
 
@@ -801,7 +801,7 @@ resource "aws_eks_access_policy_association" "admin" {
 
 **SSO-s role-oknál** egy apróság: az AWS SSO (IAM Identity Center) által létrehozott role-ok ARN-jében van egy `aws-reserved/sso.amazonaws.com/…` útvonal; az access entryhez a role ARN-t **útvonal nélkül** kell megadni (`arn:aws:iam::<account>:role/AWSReservedSSO_…`). Az `aws sts get-caller-identity` kimenetéből (`assumed-role/...`) a role neve kiolvasható.
 
-*Példa a projektből: a csapda validációval megfogva.* Az admin lista változója ellenőrzi az ARN formáját, és elutasítja az SSO útvonalat, így a hiba már a `terraform validate`-nél kiderül, nem apply közben:
+_Példa a projektből: a csapda validációval megfogva._ Az admin lista változója ellenőrzi az ARN formáját, és elutasítja az SSO útvonalat, így a hiba már a `terraform validate`-nél kiderül, nem apply közben:
 
 ```hcl
 validation {
@@ -813,7 +813,7 @@ validation {
 }
 ```
 
-**Ha a CI role-t is Terraformból teszed az admin listára** (*a projektben a 4. fázisban így volt, a 6. fázisban kivettük, lásd 10.2; a minta ettől még hasznos*): a CI role ARN-je az első applyig `known after apply`, a `for_each` **kulcsa** viszont nem lehet ismeretlen (hibát ad: *"The for_each value depends on resource attributes that cannot be determined until apply"*). Az **érték** lehet ismeretlen, ezért a set-et egy fix kulcsú mappé alakítjuk:
+**Ha a CI role-t is Terraformból teszed az admin listára** (_a projektben a 4. fázisban így volt, a 6. fázisban kivettük, lásd 10.2; a minta ettől még hasznos_): a CI role ARN-je az első applyig `known after apply`, a `for_each` **kulcsa** viszont nem lehet ismeretlen (hibát ad: _"The for_each value depends on resource attributes that cannot be determined until apply"_). Az **érték** lehet ismeretlen, ezért a set-et egy fix kulcsú mappé alakítjuk:
 
 ```hcl
 locals {
@@ -901,9 +901,9 @@ resource "aws_launch_template" "node" {
 
 Karpenternél ugyanezt az `EC2NodeClass` `metadataOptions` mezője állítja (az alapértéke a Karpenter újabb verzióiban már a szigorú beállítás; ellenőrizd a verziódnál).
 
-*Miért fontos ez a gyakorlatban (a 6.2 credential lánccal együtt):* ha egy podnál elírod a Pod Identity associationt, az SDK továbbmegy a láncon az IMDS-ig. Hop limit 1 mellett ez **timeouttal azonnal elbukik**, és a hiba kiderül; nélküle a pod **csendben a node role-lal** futna, túl széles jogokkal.
+_Miért fontos ez a gyakorlatban (a 6.2 credential lánccal együtt):_ ha egy podnál elírod a Pod Identity associationt, az SDK továbbmegy a láncon az IMDS-ig. Hop limit 1 mellett ez **timeouttal azonnal elbukik**, és a hiba kiderül; nélküle a pod **csendben a node role-lal** futna, túl széles jogokkal.
 
-**Bottlerocket node-oknál egy plusz csapda a launch template-ben:** a Bottlerocketnek **két** kötete van: a `/dev/xvda` csak a (kicsi) OS, az image-ek és a konténerek a **`/dev/xvdb`** adatkötetre kerülnek (Amazon Linux 2023-nál minden a `/dev/xvda`-n van). Ha a rossz eszközt méretezed, semmi nem jelez hibát, csak az image-eknek szánt hely marad kicsi. *Példa a projektből:*
+**Bottlerocket node-oknál egy plusz csapda a launch template-ben:** a Bottlerocketnek **két** kötete van: a `/dev/xvda` csak a (kicsi) OS, az image-ek és a konténerek a **`/dev/xvdb`** adatkötetre kerülnek (Amazon Linux 2023-nál minden a `/dev/xvda`-n van). Ha a rossz eszközt méretezed, semmi nem jelez hibát, csak az image-eknek szánt hely marad kicsi. _Példa a projektből:_
 
 ```hcl
 locals {
@@ -922,12 +922,12 @@ blockDeviceMappings:
     ebs: { volumeSize: 20Gi, volumeType: gp3, encrypted: true, deleteOnTermination: true }
 ```
 
-**A hop limit 1 mellékhatása a controllereknél:** egy pod nem éri el az IMDS-t, így azt sem tudja onnan kiolvasni, **melyik régióban és melyik VPC-ben** fut. Több controller alapból az IMDS-ből venné ezeket, és nélkülük timeouttal nem indul el. Ezért explicit meg kell adni őket. *Példák a projektből:*
+**A hop limit 1 mellékhatása a controllereknél:** egy pod nem éri el az IMDS-t, így azt sem tudja onnan kiolvasni, **melyik régióban és melyik VPC-ben** fut. Több controller alapból az IMDS-ből venné ezeket, és nélkülük timeouttal nem indul el. Ezért explicit meg kell adni őket. _Példák a projektből:_
 
-| Controller | Mit kell megadni a Helm értékekben |
-| --- | --- |
-| AWS Load Balancer Controller | `region` és `vpcId` |
-| Karpenter | `controller.env`: `AWS_REGION` |
+| Controller                   | Mit kell megadni a Helm értékekben |
+| ---------------------------- | ---------------------------------- |
+| AWS Load Balancer Controller | `region` és `vpcId`                |
+| Karpenter                    | `controller.env`: `AWS_REGION`     |
 
 Ez jó példa arra, hogyan hat vissza egy biztonsági döntés (hop limit 1) egy teljesen más komponens beállítására.
 
@@ -1106,15 +1106,15 @@ resource "aws_eks_pod_identity_association" "lbc" {
 
 ### 9.4 IRSA vagy Pod Identity?
 
-| | IRSA | Pod Identity |
-| --- | --- | --- |
-| IAM OIDC provider | Kell (clusterenként) | Nem kell |
-| Trust policy | Cluster-specifikus (OIDC URL, `sub` / `aud`) | Általános, több clusterben is használható |
-| Hol köti a ServiceAccounthoz | A trust policy condition-je + annotáció a ServiceAccounton | Az association (AWS API objektum) |
-| Plusz komponens | Nincs | `eks-pod-identity-agent` addon |
-| Hol működik | **Bármely** Kubernetesen, aminek publikus OIDC issuere van (pl. saját cluster, más felhő) | **Csak EKS-en** (EC2 node-okon; Fargate-en nem) |
-| Session tagek (ABAC-hoz) | Nincsenek | Vannak (cluster, namespace, ServiceAccount neve) |
-| SDK | Régóta támogatott | Elég új SDK verzió kell |
+|                              | IRSA                                                                                      | Pod Identity                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| IAM OIDC provider            | Kell (clusterenként)                                                                      | Nem kell                                         |
+| Trust policy                 | Cluster-specifikus (OIDC URL, `sub` / `aud`)                                              | Általános, több clusterben is használható        |
+| Hol köti a ServiceAccounthoz | A trust policy condition-je + annotáció a ServiceAccounton                                | Az association (AWS API objektum)                |
+| Plusz komponens              | Nincs                                                                                     | `eks-pod-identity-agent` addon                   |
+| Hol működik                  | **Bármely** Kubernetesen, aminek publikus OIDC issuere van (pl. saját cluster, más felhő) | **Csak EKS-en** (EC2 node-okon; Fargate-en nem)  |
+| Session tagek (ABAC-hoz)     | Nincsenek                                                                                 | Vannak (cluster, namespace, ServiceAccount neve) |
+| SDK                          | Régóta támogatott                                                                         | Elég új SDK verzió kell                          |
 
 **Ajánlás:** új EKS clusternél **Pod Identity**. IRSA-t akkor használj, ha egy komponens vagy egy régi SDK még nem támogatja a Pod Identityt, ha Fargate-en futsz, vagy ha nem EKS-en vagy. A kettő **egy clusterben együtt is működhet** (az egyik alkalmazás IRSA-val, a másik Pod Identityvel).
 
@@ -1155,16 +1155,16 @@ Ez a rész a leggyakoribb gyakorlati kérdésekre felel:
 
 Egy EKS **managed addon** azt jelenti, hogy az AWS kezeli a **telepítését és a verzióját**. A Kubernetes oldali jogokat (ServiceAccount, RBAC) az addon magával hozza; az **AWS oldali jogot neked kell megadni**, ha az addon AWS-t hív: az `aws_eks_addon` `pod_identity_association` blokkjával (vagy IRSA-val a `service_account_role_arn` mezővel).
 
-| Addon | Hív AWS-t? | Mit adj neki |
-| --- | --- | --- |
-| `coredns` | Nem | Semmit |
-| `kube-proxy` | Nem | Semmit |
-| `metrics-server` | Nem | Semmit |
+| Addon                               | Hív AWS-t?              | Mit adj neki                                                                                                                                                                                         |
+| ----------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coredns`                           | Nem                     | Semmit                                                                                                                                                                                               |
+| `kube-proxy`                        | Nem                     | Semmit                                                                                                                                                                                               |
+| `metrics-server`                    | Nem                     | Semmit                                                                                                                                                                                               |
 | `vpc-cni` (az `aws-node` DaemonSet) | Igen: ENI-k és IP címek | Alapból a node role-lal megy (`AmazonEKS_CNI_Policy` a node role-on). **Best practice:** saját role Pod Identityvel (`aws-node` ServiceAccount, `kube-system`), és a policy levétele a node role-ról |
-| `eks-pod-identity-agent` | Igen | Semmit külön: a node role `AmazonEKSWorkerNodePolicy`-je elég |
-| `aws-ebs-csi-driver` | Igen: EBS volume-ok | **Kötelező** saját role: `AmazonEBSCSIDriverPolicy` (`ebs-csi-controller-sa`); nélküle a PersistentVolumeClaim `Pending` marad |
-| `aws-efs-csi-driver` | Igen: EFS | Saját role: `AmazonEFSCSIDriverPolicy` |
-| `amazon-cloudwatch-observability` | Igen: CloudWatch | Saját role: `CloudWatchAgentServerPolicy` |
+| `eks-pod-identity-agent`            | Igen                    | Semmit külön: a node role `AmazonEKSWorkerNodePolicy`-je elég                                                                                                                                        |
+| `aws-ebs-csi-driver`                | Igen: EBS volume-ok     | **Kötelező** saját role: `AmazonEBSCSIDriverPolicy` (`ebs-csi-controller-sa`); nélküle a PersistentVolumeClaim `Pending` marad                                                                       |
+| `aws-efs-csi-driver`                | Igen: EFS               | Saját role: `AmazonEFSCSIDriverPolicy`                                                                                                                                                               |
+| `amazon-cloudwatch-observability`   | Igen: CloudWatch        | Saját role: `CloudWatchAgentServerPolicy`                                                                                                                                                            |
 
 ```hcl
 resource "aws_iam_role" "ebs_csi" {
@@ -1197,16 +1197,16 @@ aws eks describe-addon-configuration --addon-name aws-ebs-csi-driver --addon-ver
   --query 'podIdentityConfiguration'      # serviceAccount + recommendedManagedPolicies
 ```
 
-**A sorrend, ha a VPC CNI saját role-t kap** (és a clusteren `bootstrap_self_managed_addons = false`, vagyis az EKS nem tesz fel magától CNI-t): amíg a `vpc-cni` addon nincs ott, a node-ok `NotReady`-k. *Példa a projektből (eks-platform-template, 3. fázis):* az addonok két csoportban jönnek, és a node group közéjük kerül:
+**A sorrend, ha a VPC CNI saját role-t kap** (és a clusteren `bootstrap_self_managed_addons = false`, vagyis az EKS nem tesz fel magától CNI-t): amíg a `vpc-cni` addon nincs ott, a node-ok `NotReady`-k. _Példa a projektből (eks-platform-template, 3. fázis):_ az addonok két csoportban jönnek, és a node group közéjük kerül:
 
-| Csoport | Addonok | Miért ott |
-| --- | --- | --- |
-| a node group **előtt** | `eks-pod-identity-agent`, `vpc-cni`, `kube-proxy` | DaemonSetek: 0 node mellett is „készek”; a node-ok így már CNI-vel indulnak |
-| a node group **után** | `coredns`, `aws-ebs-csi-driver` | Deploymentek: node kell nekik, különben az addon `DEGRADED`, és a Terraform timeoutig vár |
+| Csoport                | Addonok                                           | Miért ott                                                                                 |
+| ---------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| a node group **előtt** | `eks-pod-identity-agent`, `vpc-cni`, `kube-proxy` | DaemonSetek: 0 node mellett is „készek”; a node-ok így már CNI-vel indulnak               |
+| a node group **után**  | `coredns`, `aws-ebs-csi-driver`                   | Deploymentek: node kell nekik, különben az addon `DEGRADED`, és a Terraform timeoutig vár |
 
 Az addon verziót egy data source adja (`data "aws_eks_addon_version"`, `most_recent = true`). A `kubernetes_version` itt a **változóból** jöjjön, ne a cluster attribútumából: a cluster még nem létezik, így az attribútum `known after apply` lenne, és a planben a verziók helyén is csak `known after apply` állna.
 
-**Az EBS CSI driver nem hoz létre StorageClass-t.** Egy `PersistentVolumeClaim` (PVC, egy pod tárhely-kérése) `storageClassName` nélkül a **default** StorageClass-t kapja, ezért ezt neked kell megadni. A régebbi EKS clusterek a beépített `gp2`-t defaultnak jelölték, az újabbak **nem**: default nélkül minden ilyen PVC `Pending` marad (`no storage class is set`). *Az első éles futás pont ezt találta meg (17. fejezet): a `storage.tf` addig üres volt.* *Példa a projektből (platform root):*
+**Az EBS CSI driver nem hoz létre StorageClass-t.** Egy `PersistentVolumeClaim` (PVC, egy pod tárhely-kérése) `storageClassName` nélkül a **default** StorageClass-t kapja, ezért ezt neked kell megadni. A régebbi EKS clusterek a beépített `gp2`-t defaultnak jelölték, az újabbak **nem**: default nélkül minden ilyen PVC `Pending` marad (`no storage class is set`). _Az első éles futás pont ezt találta meg (17. fejezet): a `storage.tf` addig üres volt._ _Példa a projektből (platform root):_
 
 ```hcl
 resource "kubernetes_storage_class_v1" "gp3" {
@@ -1239,11 +1239,11 @@ A `WaitForFirstConsumer` azért kell, mert egy EBS volume **egyetlen AZ-hoz** k�
 
 Az IRSA mögötti ötlet általános: **az AWS megbízhat egy külső rendszer által kiadott OIDC tokenekben**, és cserébe ideiglenes kulcsot ad egy role-hoz. Így egy külső rendszernek (CI, másik felhő, egy másik Kubernetes cluster) **nem kell AWS access key**, amit tárolni és cserélgetni kellene.
 
-| Külső rendszer | OIDC provider URL | A `sub` claim (kinek szól a token) |
-| --- | --- | --- |
-| **GitHub Actions** | `token.actions.githubusercontent.com` | `repo:<owner>/<repo>:ref:refs/heads/main`, `repo:<owner>/<repo>:pull_request`, `repo:<owner>/<repo>:environment:prod`; **immutable subject** esetén `repo:<owner>@<owner ID>/<repo>@<repo ID>:…` (lent) |
-| **Egy EKS cluster** (IRSA) | `oidc.eks.<régió>.amazonaws.com/id/<ID>` | `system:serviceaccount:<ns>:<sa>` |
-| GitLab CI | `gitlab.com` (vagy a saját példány) | `project_path:<group>/<project>:ref_type:branch:ref:main` |
+| Külső rendszer             | OIDC provider URL                        | A `sub` claim (kinek szól a token)                                                                                                                                                                      |
+| -------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub Actions**         | `token.actions.githubusercontent.com`    | `repo:<owner>/<repo>:ref:refs/heads/main`, `repo:<owner>/<repo>:pull_request`, `repo:<owner>/<repo>:environment:prod`; **immutable subject** esetén `repo:<owner>@<owner ID>/<repo>@<repo ID>:…` (lent) |
+| **Egy EKS cluster** (IRSA) | `oidc.eks.<régió>.amazonaws.com/id/<ID>` | `system:serviceaccount:<ns>:<sa>`                                                                                                                                                                       |
+| GitLab CI                  | `gitlab.com` (vagy a saját példány)      | `project_path:<group>/<project>:ref_type:branch:ref:main`                                                                                                                                               |
 
 ### 10.2 GitHub Actions → AWS → EKS: a teljes lánc
 
@@ -1325,15 +1325,15 @@ gh api repos/<owner>/<repo>/actions/oidc/customization/sub
 # {"use_default": true, "use_immutable_subject": true, "sub_claim_prefix": "repo:<owner>@<id>/<repo>@<id>"}
 ```
 
-A trust policyban tehát nem a repó nevét érdemes összerakni, hanem azt a **prefixet**, amit a GitHub ténylegesen küld. *A projektben:* a `github_oidc_subject_prefix` változó, és az `apply-all.sh` az apply előtt összeveti a `gh api` válaszával (17. fejezet).
+A trust policyban tehát nem a repó nevét érdemes összerakni, hanem azt a **prefixet**, amit a GitHub ténylegesen küld. _A projektben:_ a `github_oidc_subject_prefix` változó, és az `apply-all.sh` az apply előtt összeveti a `gh api` válaszával (17. fejezet).
 
-*Példa a projektből (eks-platform-template, 4. fázis): három CI role, három helyzet:*
+_Példa a projektből (eks-platform-template, 4. fázis): három CI role, három helyzet:_
 
-| Role | `sub` | AWS jog | Cluster |
-| --- | --- | --- | --- |
-| `<project>-gha-plan` | `repo:<repo>:pull_request` | `ReadOnlyAccess` + inline jog a `*.tflock` írására (a `use_lockfile` miatt a plan is ír egy lock fájlt) | – |
-| `<project>-gha-apply` | `repo:<repo>:environment:production` | `AdministratorAccess`; a védelem a **trust policyban** van (csak ez a repó, csak az environmentből, jóváhagyás után) | – (a 4. fázisban access entry + ClusterAdmin volt; lent) |
-| `<project>-gha-ecr-push` | `repo:<repo>:ref:refs/heads/main` | inline: `ecr:GetAuthorizationToken` (`"*"`, nem szűkíthető), a feltöltő actionök csak a projekt repóinak ARN-jeire | – |
+| Role                     | `sub`                                | AWS jog                                                                                                              | Cluster                                                  |
+| ------------------------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `<project>-gha-plan`     | `repo:<repo>:pull_request`           | `ReadOnlyAccess` + inline jog a `*.tflock` írására (a `use_lockfile` miatt a plan is ír egy lock fájlt)              | –                                                        |
+| `<project>-gha-apply`    | `repo:<repo>:environment:production` | `AdministratorAccess`; a védelem a **trust policyban** van (csak ez a repó, csak az environmentből, jóváhagyás után) | – (a 4. fázisban access entry + ClusterAdmin volt; lent) |
+| `<project>-gha-ecr-push` | `repo:<repo>:ref:refs/heads/main`    | inline: `ecr:GetAuthorizationToken` (`"*"`, nem szűkíthető), a feltöltő actionök csak a projekt repóinak ARN-jeire   | –                                                        |
 
 **Miért nincs access entryje az apply role-nak (6. fázis óta)?** Az EKS API publikus végpontja csak a saját IP-det engedi (`public_access_cidrs`), így egy GitHub runner el sem éri; a CI csak az infra rootot futtatja (az AWS API-kat), a platform rootot (Helm, Kubernetes objektumok) helyben futtatod. Egy jog, amit a role nem tud és nem is akar használni, csak kockázat. Ha a CI-nak később a clusterbe is telepítenie kell, két dolog kell együtt: a végpont elérhetősége (pl. privát végpont és egy runner a VPC-ben) és az access entry visszaadása (7.6 mintája).
 
@@ -1374,27 +1374,27 @@ Ez a táblázat egy tipikus éles EKS projekt komponenseit mutatja: kinek kell *
 
 ### 11.1 Platform komponensek
 
-| Komponens | Kubernetes jog (RBAC) | AWS jog (IAM, a ServiceAccounton) | Tipikus policy és szűkítés |
-| --- | --- | --- | --- |
-| **AWS Load Balancer Controller** | Igen (a chart hozza): Service-ek, Ingressek, Gateway API objektumok figyelése, status írása | **Igen** | A hivatalos JSON policy (customer managed); tag alapú szűkítés a saját load balancereire |
-| **Karpenter** | Igen (a chart hozza): podok, node-ok, NodePoolok | **Igen** | A hivatalos controller policy: EC2 indítás és leállítás (tag alapon), `iam:PassRole` **csak** a Karpenter node role-ra, SQS olvasás az interruption sorból |
-| **EBS CSI driver** (addon) | Igen (az addon hozza) | **Igen** | `AmazonEBSCSIDriverPolicy` |
-| **EFS CSI driver** (addon) | Igen | **Igen** | `AmazonEFSCSIDriverPolicy` |
-| **VPC CNI** (`aws-node`) | Igen (az addon hozza) | Igen | `AmazonEKS_CNI_Policy`: best practice saját role-on, nem a node-on |
-| **ExternalDNS** | Igen (a chart hozza): Service-ek, Ingressek olvasása | **Igen** | `route53:ChangeResourceRecordSets` **csak a konkrét hosted zone-ra**, + `ListHostedZones`, `ListResourceRecordSets` |
-| **cert-manager** (DNS-01, Route 53) | Igen (a chart hozza) | **Igen** (csak DNS-01-nél) | `route53:ChangeResourceRecordSets` a konkrét zone-ra, `route53:GetChange` |
-| **External Secrets Operator** | Igen (a chart hozza): Secretek létrehozása | **Igen** | `secretsmanager:GetSecretValue` **csak a projekt titkaira** (ARN prefix vagy tag alapján), + `kms:Decrypt`, ha saját KMS kulcs van |
-| **Fluent Bit / CloudWatch agent** | Igen: podok metaadatainak olvasása | **Igen** | `logs:CreateLogStream`, `logs:PutLogEvents` a projekt log groupjaira (vagy `CloudWatchAgentServerPolicy`) |
-| **Prometheus** (saját) | Igen: podok, node-ok, endpointok listázása | Nem (ha helyben tárol) / Igen (Amazon Managed Prometheus: `aps:RemoteWrite`) | – |
-| **Loki, Alloy, Grafana** (saját) | Alloy: igen (podok listázása, `pods/log` olvasása); Loki: nem; Grafana: a dashboard-sidecarja ConfigMapeket olvas | Nem (ha helyben tárolnak) / Igen (Loki S3-ba írva: a bucketre szűkítve) | a template-ben: 19. fejezet |
-| **metrics-server, CoreDNS, kube-proxy** | Igen (az addon / chart hozza) | Nem | – |
-| **Gateway API megvalósítás** (Envoy Gateway, NGINX Gateway Fabric) | Igen (a chart hozza): Gateway API objektumok, Service-ek | Nem (az NLB-t az LB controller hozza létre a Service-ből) | – |
-| **Argo CD** (GitOps) | Igen: az application-controller gyakorlatilag cluster admin (ő telepít mindent); azt, hogy **egy alkalmazás** mit telepíthet, az Argo CD saját rétege, az **AppProject** szűkíti | Csak ha privát ECR Helm chartot vagy más AWS erőforrást olvas | a template-ben: 20. fejezet |
-| **Velero** (backup) | Igen | **Igen** | S3 a backup bucketre, EC2 snapshot műveletek |
+| Komponens                                                          | Kubernetes jog (RBAC)                                                                                                                                                            | AWS jog (IAM, a ServiceAccounton)                                            | Tipikus policy és szűkítés                                                                                                                                 |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AWS Load Balancer Controller**                                   | Igen (a chart hozza): Service-ek, Ingressek, Gateway API objektumok figyelése, status írása                                                                                      | **Igen**                                                                     | A hivatalos JSON policy (customer managed); tag alapú szűkítés a saját load balancereire                                                                   |
+| **Karpenter**                                                      | Igen (a chart hozza): podok, node-ok, NodePoolok                                                                                                                                 | **Igen**                                                                     | A hivatalos controller policy: EC2 indítás és leállítás (tag alapon), `iam:PassRole` **csak** a Karpenter node role-ra, SQS olvasás az interruption sorból |
+| **EBS CSI driver** (addon)                                         | Igen (az addon hozza)                                                                                                                                                            | **Igen**                                                                     | `AmazonEBSCSIDriverPolicy`                                                                                                                                 |
+| **EFS CSI driver** (addon)                                         | Igen                                                                                                                                                                             | **Igen**                                                                     | `AmazonEFSCSIDriverPolicy`                                                                                                                                 |
+| **VPC CNI** (`aws-node`)                                           | Igen (az addon hozza)                                                                                                                                                            | Igen                                                                         | `AmazonEKS_CNI_Policy`: best practice saját role-on, nem a node-on                                                                                         |
+| **ExternalDNS**                                                    | Igen (a chart hozza): Service-ek, Ingressek olvasása                                                                                                                             | **Igen**                                                                     | `route53:ChangeResourceRecordSets` **csak a konkrét hosted zone-ra**, + `ListHostedZones`, `ListResourceRecordSets`                                        |
+| **cert-manager** (DNS-01, Route 53)                                | Igen (a chart hozza)                                                                                                                                                             | **Igen** (csak DNS-01-nél)                                                   | `route53:ChangeResourceRecordSets` a konkrét zone-ra, `route53:GetChange`                                                                                  |
+| **External Secrets Operator**                                      | Igen (a chart hozza): Secretek létrehozása                                                                                                                                       | **Igen**                                                                     | `secretsmanager:GetSecretValue` **csak a projekt titkaira** (ARN prefix vagy tag alapján), + `kms:Decrypt`, ha saját KMS kulcs van                         |
+| **Fluent Bit / CloudWatch agent**                                  | Igen: podok metaadatainak olvasása                                                                                                                                               | **Igen**                                                                     | `logs:CreateLogStream`, `logs:PutLogEvents` a projekt log groupjaira (vagy `CloudWatchAgentServerPolicy`)                                                  |
+| **Prometheus** (saját)                                             | Igen: podok, node-ok, endpointok listázása                                                                                                                                       | Nem (ha helyben tárol) / Igen (Amazon Managed Prometheus: `aps:RemoteWrite`) | –                                                                                                                                                          |
+| **Loki, Alloy, Grafana** (saját)                                   | Alloy: igen (podok listázása, `pods/log` olvasása); Loki: nem; Grafana: a dashboard-sidecarja ConfigMapeket olvas                                                                | Nem (ha helyben tárolnak) / Igen (Loki S3-ba írva: a bucketre szűkítve)      | a template-ben: 19. fejezet                                                                                                                                |
+| **metrics-server, CoreDNS, kube-proxy**                            | Igen (az addon / chart hozza)                                                                                                                                                    | Nem                                                                          | –                                                                                                                                                          |
+| **Gateway API megvalósítás** (Envoy Gateway, NGINX Gateway Fabric) | Igen (a chart hozza): Gateway API objektumok, Service-ek                                                                                                                         | Nem (az NLB-t az LB controller hozza létre a Service-ből)                    | –                                                                                                                                                          |
+| **Argo CD** (GitOps)                                               | Igen: az application-controller gyakorlatilag cluster admin (ő telepít mindent); azt, hogy **egy alkalmazás** mit telepíthet, az Argo CD saját rétege, az **AppProject** szűkíti | Csak ha privát ECR Helm chartot vagy más AWS erőforrást olvas                | a template-ben: 20. fejezet                                                                                                                                |
+| **Velero** (backup)                                                | Igen                                                                                                                                                                             | **Igen**                                                                     | S3 a backup bucketre, EC2 snapshot műveletek                                                                                                               |
 
 **A minta:** egy controllernek gyakran **mindkét** jog kell, két külön kapun. Az LB controller az **RBAC**-kal látja, hogy létrejött egy Service vagy Ingress (Kubernetes API), és az **IAM role**-lal hozza létre a load balancert (AWS API). A chart az RBAC-ot magával hozza; az IAM role a te feladatod.
 
-**A hivatalos policy verziója számít.** Az LB controller IAM policy JSON-ja a controllerrel együtt változik, ezért a chart verziója, az app verziója és a policy fájl együtt mozog. *Példa a projektből:*
+**A hivatalos policy verziója számít.** Az LB controller IAM policy JSON-ja a controllerrel együtt változik, ezért a chart verziója, az app verziója és a policy fájl együtt mozog. _Példa a projektből:_
 
 ```bash
 helm repo add eks https://aws.github.io/eks-charts && helm repo update
@@ -1407,34 +1407,34 @@ A Terraformban ebből customer managed policy lesz (`policy = file("${path.modul
 
 **Két controller, ugyanolyan szerkezet, más feladat.** Az LB controller és a Karpenter független egymástól, csak ugyanúgy épülnek fel (controller pod, saját IAM role Pod Identityvel, Helm chart):
 
-| | AWS Load Balancer Controller | Karpenter |
-| --- | --- | --- |
+|                            | AWS Load Balancer Controller                                  | Karpenter                                       |
+| -------------------------- | ------------------------------------------------------------- | ----------------------------------------------- |
 | Mit figyel a Kubernetesben | `Service` (`LoadBalancer`), `Ingress`, Gateway API objektumok | **függő (Pending) podokat**, amiknek nincs hely |
-| Mit hoz létre az AWS-ben | **load balancert** (NLB, ALB) | **EC2 példányokat** (node-okat) |
-| Melyik „kapu” (2. fejezet) | a forgalom **bejut** a clusterbe | a podoknak legyen **hol futniuk** |
+| Mit hoz létre az AWS-ben   | **load balancert** (NLB, ALB)                                 | **EC2 példányokat** (node-okat)                 |
+| Melyik „kapu” (2. fejezet) | a forgalom **bejut** a clusterbe                              | a podoknak legyen **hol futniuk**               |
 
 ### 11.2 Saját alkalmazások
 
-| Alkalmazás | Kubernetes jog | AWS jog |
-| --- | --- | --- |
-| Egy web API, ami egy RDS / MongoDB adatbázist használ jelszóval | Nem (`automountServiceAccountToken: false`) | Nem (a jelszó egy Secretből jön, amit pl. az External Secrets tölt be) |
-| Egy szolgáltatás, ami S3-ba tölt fel | Nem | **Igen**: saját role, `s3:PutObject` **csak a saját bucketjére / prefixére** |
-| Egy worker, ami SQS sorból dolgozik | Nem | **Igen**: `sqs:ReceiveMessage`, `sqs:DeleteMessage` **csak a saját sorára** |
-| Egy szolgáltatás, ami DynamoDB-t használ | Nem | **Igen**: a konkrét tábla ARN-jére |
-| Egy saját operator / controller | **Igen**: saját ServiceAccount, Role / ClusterRole a kezelt objektumokra | Csak ha AWS-t is hív |
-| Egy batch Job, ami a clusterben takarít | **Igen**: szűk Role (pl. Jobok törlése egy namespace-ben) | Nem |
+| Alkalmazás                                                      | Kubernetes jog                                                           | AWS jog                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Egy web API, ami egy RDS / MongoDB adatbázist használ jelszóval | Nem (`automountServiceAccountToken: false`)                              | Nem (a jelszó egy Secretből jön, amit pl. az External Secrets tölt be)       |
+| Egy szolgáltatás, ami S3-ba tölt fel                            | Nem                                                                      | **Igen**: saját role, `s3:PutObject` **csak a saját bucketjére / prefixére** |
+| Egy worker, ami SQS sorból dolgozik                             | Nem                                                                      | **Igen**: `sqs:ReceiveMessage`, `sqs:DeleteMessage` **csak a saját sorára**  |
+| Egy szolgáltatás, ami DynamoDB-t használ                        | Nem                                                                      | **Igen**: a konkrét tábla ARN-jére                                           |
+| Egy saját operator / controller                                 | **Igen**: saját ServiceAccount, Role / ClusterRole a kezelt objektumokra | Csak ha AWS-t is hív                                                         |
+| Egy batch Job, ami a clusterben takarít                         | **Igen**: szűk Role (pl. Jobok törlése egy namespace-ben)                | Nem                                                                          |
 
 ### 11.3 Emberek és gépek
 
-| Ki | AWS jog | Cluster hozzáférés |
-| --- | --- | --- |
-| Platform adminok | IAM role (SSO-n át) széles joggal | access entry + `AmazonEKSClusterAdminPolicy` |
-| Fejlesztők | IAM role szűk AWS joggal (pl. a saját ECR repóik, logok olvasása) | access entry + `AmazonEKSEditPolicy` a saját namespace-ükre, vagy `kubernetes_groups` + RBAC |
-| Auditorok | Read-only IAM | access entry + `AmazonEKSViewPolicy` |
-| Infra CI (Terraform) | OIDC role széles joggal, csak `main`-ről | access entry + `AmazonEKSClusterAdminPolicy` |
-| Alkalmazás CI (build) | OIDC role: ECR push a saját repóra | Nem kell (ha GitOps telepít) |
-| Node-ok | node role: `AmazonEKSWorkerNodePolicy`, ECR pull, (SSM) | `EC2_LINUX` access entry (managed node groupnál automatikus) |
-| „Break-glass” vészhozzáférés | Egy külön, MFA-hoz kötött admin role | access entry + cluster admin; a használata riasztást vált ki |
+| Ki                           | AWS jog                                                           | Cluster hozzáférés                                                                           |
+| ---------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Platform adminok             | IAM role (SSO-n át) széles joggal                                 | access entry + `AmazonEKSClusterAdminPolicy`                                                 |
+| Fejlesztők                   | IAM role szűk AWS joggal (pl. a saját ECR repóik, logok olvasása) | access entry + `AmazonEKSEditPolicy` a saját namespace-ükre, vagy `kubernetes_groups` + RBAC |
+| Auditorok                    | Read-only IAM                                                     | access entry + `AmazonEKSViewPolicy`                                                         |
+| Infra CI (Terraform)         | OIDC role széles joggal, csak `main`-ről                          | access entry + `AmazonEKSClusterAdminPolicy`                                                 |
+| Alkalmazás CI (build)        | OIDC role: ECR push a saját repóra                                | Nem kell (ha GitOps telepít)                                                                 |
+| Node-ok                      | node role: `AmazonEKSWorkerNodePolicy`, ECR pull, (SSM)           | `EC2_LINUX` access entry (managed node groupnál automatikus)                                 |
+| „Break-glass” vészhozzáférés | Egy külön, MFA-hoz kötött admin role                              | access entry + cluster admin; a használata riasztást vált ki                                 |
 
 ---
 
@@ -1459,16 +1459,16 @@ flowchart TD
 
 ### 12.2 Bővítés vagy új role?
 
-| Helyzet | Mit csinálj | Miért |
-| --- | --- | --- |
-| **Ugyanannak** az alkalmazásnak új AWS jog kell (pl. S3 mellé SQS) | **Bővítsd** a meglévő role-ját (új policy vagy statement) | Ugyanaz az identitás; nem kell új role, nem kell új association |
-| **Egy másik** alkalmazásnak ugyanaz a jog kell | **Új ServiceAccount + új role**, ugyanazt a customer managed policyt csatolva | Ha a role közös lenne, a két alkalmazás jogai összefolynának; ha később az egyiknek több kell, a másik is megkapná |
-| Egy alkalmazás **egy részének** (pl. egy CronJobnak) más jog kell | **Külön ServiceAccount + külön role** a résznek | A ServiceAccount a „ki”; a különböző jogú feladatok külön identitást kapnak |
-| **Minden node-nak** új jog kell (ritka) | **Bővítsd** a node role-t | Minden node ugyanazt a role-t kapja; a változás az összesre azonnal érvényes |
-| **Csak egyes node-oknak** kell más jog | **Új node role** egy **külön node groupnak / `EC2NodeClass`-nak**, + `EC2_LINUX` access entry | De előbb gondold végig: nem inkább egy pod szintű role kell? |
-| Egy **embernek** több cluster jog kell | Más access policy vagy szélesebb scope; vagy egy új Kubernetes group + RBAC | Az access entry ugyanaz marad, csak a jogát változtatod |
-| Egy **csapatnak** saját namespace kell | Egy új access entry a csapat IAM role-jára, `namespace` scope-pal | Minden csapat a saját namespace-ében dolgozik |
-| Ugyanaz az alkalmazás **több clusterben** fut | Pod Identitynél **ugyanaz a role**, clusterenként egy association; IRSA-nál a trust policyba mindegyik cluster OIDC providere bekerül | A Pod Identity trust policyja általános |
+| Helyzet                                                            | Mit csinálj                                                                                                                           | Miért                                                                                                              |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Ugyanannak** az alkalmazásnak új AWS jog kell (pl. S3 mellé SQS) | **Bővítsd** a meglévő role-ját (új policy vagy statement)                                                                             | Ugyanaz az identitás; nem kell új role, nem kell új association                                                    |
+| **Egy másik** alkalmazásnak ugyanaz a jog kell                     | **Új ServiceAccount + új role**, ugyanazt a customer managed policyt csatolva                                                         | Ha a role közös lenne, a két alkalmazás jogai összefolynának; ha később az egyiknek több kell, a másik is megkapná |
+| Egy alkalmazás **egy részének** (pl. egy CronJobnak) más jog kell  | **Külön ServiceAccount + külön role** a résznek                                                                                       | A ServiceAccount a „ki”; a különböző jogú feladatok külön identitást kapnak                                        |
+| **Minden node-nak** új jog kell (ritka)                            | **Bővítsd** a node role-t                                                                                                             | Minden node ugyanazt a role-t kapja; a változás az összesre azonnal érvényes                                       |
+| **Csak egyes node-oknak** kell más jog                             | **Új node role** egy **külön node groupnak / `EC2NodeClass`-nak**, + `EC2_LINUX` access entry                                         | De előbb gondold végig: nem inkább egy pod szintű role kell?                                                       |
+| Egy **embernek** több cluster jog kell                             | Más access policy vagy szélesebb scope; vagy egy új Kubernetes group + RBAC                                                           | Az access entry ugyanaz marad, csak a jogát változtatod                                                            |
+| Egy **csapatnak** saját namespace kell                             | Egy új access entry a csapat IAM role-jára, `namespace` scope-pal                                                                     | Minden csapat a saját namespace-ében dolgozik                                                                      |
+| Ugyanaz az alkalmazás **több clusterben** fut                      | Pod Identitynél **ugyanaz a role**, clusterenként egy association; IRSA-nál a trust policyba mindegyik cluster OIDC providere bekerül | A Pod Identity trust policyja általános                                                                            |
 
 **Ökölszabály:** a role **az identitáshoz** tartozik (egy alkalmazás, egy feladat), nem a joghoz. Ha két dolognak „véletlenül” ugyanaz a joga, attól még két identitás. A közös jogot **policy szinten** oszd meg (customer managed policy), ne role szinten.
 
@@ -1486,25 +1486,25 @@ Ez a fejezet egy **alap EKS template** jogosultsági rétegét rakja össze: ami
 
 ### 13.1 A teljes kép: minden identitás egy táblázatban
 
-| # | Identitás (ki) | Mechanizmus | AWS jog | Kubernetes jog | Clusterenként vagy alkalmazásonként? |
-| --- | --- | --- | --- | --- | --- |
-| 1 | EKS control plane | **cluster IAM role** (`eks.amazonaws.com`) | `AmazonEKSClusterPolicy` | – | clusterenként egyszer |
-| 2 | „System” node group (itt fut a Karpenter, a CoreDNS, a controllerek) | **node IAM role** + instance profile (az EKS hozza létre) | `AmazonEKSWorkerNodePolicy`, ECR pull, SSM | `EC2_LINUX` access entry (**az EKS hozza létre**) | node groupenként |
-| 3 | Karpenter által indított node-ok | **Karpenter node role** + instance profile (a Karpenter hozza létre) | ugyanaz, mint a 2. | `EC2_LINUX` access entry (**neked kell**) | `EC2NodeClass`-onként |
-| 4 | Adminok (te) | IAM role / user → **access entry** | – (a saját IAM jogaid) | `AmazonEKSClusterAdminPolicy` | listából |
-| 5 | Infra CI (GitHub Actions) | **OIDC federation** → IAM role (→ **access entry**, ha a clusterbe is telepít) | Terraformhoz széles jog | `AmazonEKSClusterAdminPolicy`, ha telepít; *a projektben nincs (10.2)* | egyszer |
-| 6 | Pod Identity agent | addon, a node role-lal | (a node role-ból) | (az addon hozza) | clusterenként egyszer |
-| 7 | VPC CNI (`aws-node`) | **Pod Identity** | `AmazonEKS_CNI_Policy` | (az addon hozza) | egyszer |
-| 8 | EBS CSI driver | **Pod Identity** | `AmazonEBSCSIDriverPolicy` | (az addon hozza) | egyszer |
-| 9 | AWS Load Balancer Controller | **Pod Identity** | a hivatalos LB controller policy | (a chart hozza) | egyszer |
-| 10 | Karpenter controller | **Pod Identity** | a Karpenter controller policy (EC2, `iam:PassRole` a 3. role-ra, SQS) | (a chart hozza) | egyszer |
-| 11 | Gateway API megvalósítás | – | nincs (az NLB-t a 9. hozza létre) | (a chart hozza) | egyszer |
-| 12 | Fejlesztők (a pet projektben) | access entry + `kubernetes_groups` | – | RBAC: HTTPRoute-ok a saját namespace-ükben, Gateway nem (13.6) | csapatonként |
-| 13 | Saját alkalmazások | **Pod Identity**, ha AWS-t hívnak | alkalmazásonként szűk policy | általában nincs | **alkalmazásonként** |
-| 14 | metrics-server | addon | nincs (csak a kubeleteket olvassa) | (az addon hozza) | egyszer |
-| 15 | Observability: Prometheus, kube-state-metrics, Alloy, Grafana | ServiceAccount + RBAC (a chartok hozzák) | nincs (helyben tárolnak, gp3 köteten) | széles **olvasás**; Alloy: `pods/log` (19) | egyszer, ha `enable_observability` |
-| 16 | Argo CD | ServiceAccount + RBAC (a chart hozza) | nincs (nyilvános git repó) | cluster admin közeli; az **AppProject** szűkíti, mit telepíthet egy alkalmazás (20) | egyszer, ha `enable_gitops` |
-| 17 | A költségfigyelő Lambda függvények és ütemezőik | **service role-ok** (`lambda.amazonaws.com`, `scheduler.amazonaws.com`) | olvasás + `sns:Publish` a saját topicra; az ütemező: `lambda:InvokeFunction` **egy** függvényre | – | accountonként, a clustertől függetlenül (18) |
+| #   | Identitás (ki)                                                       | Mechanizmus                                                                    | AWS jog                                                                                         | Kubernetes jog                                                                      | Clusterenként vagy alkalmazásonként?         |
+| --- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| 1   | EKS control plane                                                    | **cluster IAM role** (`eks.amazonaws.com`)                                     | `AmazonEKSClusterPolicy`                                                                        | –                                                                                   | clusterenként egyszer                        |
+| 2   | „System” node group (itt fut a Karpenter, a CoreDNS, a controllerek) | **node IAM role** + instance profile (az EKS hozza létre)                      | `AmazonEKSWorkerNodePolicy`, ECR pull, SSM                                                      | `EC2_LINUX` access entry (**az EKS hozza létre**)                                   | node groupenként                             |
+| 3   | Karpenter által indított node-ok                                     | **Karpenter node role** + instance profile (a Karpenter hozza létre)           | ugyanaz, mint a 2.                                                                              | `EC2_LINUX` access entry (**neked kell**)                                           | `EC2NodeClass`-onként                        |
+| 4   | Adminok (te)                                                         | IAM role / user → **access entry**                                             | – (a saját IAM jogaid)                                                                          | `AmazonEKSClusterAdminPolicy`                                                       | listából                                     |
+| 5   | Infra CI (GitHub Actions)                                            | **OIDC federation** → IAM role (→ **access entry**, ha a clusterbe is telepít) | Terraformhoz széles jog                                                                         | `AmazonEKSClusterAdminPolicy`, ha telepít; _a projektben nincs (10.2)_              | egyszer                                      |
+| 6   | Pod Identity agent                                                   | addon, a node role-lal                                                         | (a node role-ból)                                                                               | (az addon hozza)                                                                    | clusterenként egyszer                        |
+| 7   | VPC CNI (`aws-node`)                                                 | **Pod Identity**                                                               | `AmazonEKS_CNI_Policy`                                                                          | (az addon hozza)                                                                    | egyszer                                      |
+| 8   | EBS CSI driver                                                       | **Pod Identity**                                                               | `AmazonEBSCSIDriverPolicy`                                                                      | (az addon hozza)                                                                    | egyszer                                      |
+| 9   | AWS Load Balancer Controller                                         | **Pod Identity**                                                               | a hivatalos LB controller policy                                                                | (a chart hozza)                                                                     | egyszer                                      |
+| 10  | Karpenter controller                                                 | **Pod Identity**                                                               | a Karpenter controller policy (EC2, `iam:PassRole` a 3. role-ra, SQS)                           | (a chart hozza)                                                                     | egyszer                                      |
+| 11  | Gateway API megvalósítás                                             | –                                                                              | nincs (az NLB-t a 9. hozza létre)                                                               | (a chart hozza)                                                                     | egyszer                                      |
+| 12  | Fejlesztők (a pet projektben)                                        | access entry + `kubernetes_groups`                                             | –                                                                                               | RBAC: HTTPRoute-ok a saját namespace-ükben, Gateway nem (13.6)                      | csapatonként                                 |
+| 13  | Saját alkalmazások                                                   | **Pod Identity**, ha AWS-t hívnak                                              | alkalmazásonként szűk policy                                                                    | általában nincs                                                                     | **alkalmazásonként**                         |
+| 14  | metrics-server                                                       | addon                                                                          | nincs (csak a kubeleteket olvassa)                                                              | (az addon hozza)                                                                    | egyszer                                      |
+| 15  | Observability: Prometheus, kube-state-metrics, Alloy, Grafana        | ServiceAccount + RBAC (a chartok hozzák)                                       | nincs (helyben tárolnak, gp3 köteten)                                                           | széles **olvasás**; Alloy: `pods/log` (19)                                          | egyszer, ha `enable_observability`           |
+| 16  | Argo CD                                                              | ServiceAccount + RBAC (a chart hozza)                                          | nincs (nyilvános git repó)                                                                      | cluster admin közeli; az **AppProject** szűkíti, mit telepíthet egy alkalmazás (20) | egyszer, ha `enable_gitops`                  |
+| 17  | A költségfigyelő Lambda függvények és ütemezőik                      | **service role-ok** (`lambda.amazonaws.com`, `scheduler.amazonaws.com`)        | olvasás + `sns:Publish` a saját topicra; az ütemező: `lambda:InvokeFunction` **egy** függvényre | –                                                                                   | accountonként, a clustertől függetlenül (18) |
 
 Az 1–11. a **template**: minden projektben ugyanaz. A 14–17. a template **opcionális** része (kapcsolók). A 12–13. a **projektfüggő** rész.
 
@@ -1528,7 +1528,7 @@ eks-template/
 └── outputs.tf
 ```
 
-Ez egy egyszerűsített, egy rootos vázlat. *A projektben (eks-platform-template) végül ez a szerkezet lett, és ennek okai vannak:*
+Ez egy egyszerűsített, egy rootos vázlat. _A projektben (eks-platform-template) végül ez a szerkezet lett, és ennek okai vannak:_
 
 ```text
 terraform/
@@ -1551,14 +1551,14 @@ apps/                              a template-ben üres hely: a projekt saját k
 k8s/apps/                          alkalmazásonként egy mappa, ezeket telepíti az Argo CD (20)
 ```
 
-| Döntés | Miért |
-| --- | --- |
-| **Három root** (bootstrap, infra, platform) testvérként | A `helm`/`kubernetes` provider csak létező clusterhez tud kapcsolódni (tyúk-tojás); a state bucket nem lehet ugyanannak a rootnak a része, amelyik használja |
-| **Modul ott, ahol egységet zár be** | Egy modul = egy komponens minden része (AWS jog + telepítés); a kicsik (StorageClass, gateway) lapos fájlok |
-| **Modul szintű `count`** a Karpenterre (`count = var.enable_karpenter ? 1 : 0`) | Egy sor kapcsol ki 15+ resource-ot; nem kell minden resource-ra külön `count` és `[0]`. Ugyanígy az observability és a GitOps modul |
-| **A költségfigyelő külön root** (`account/`) | Más az életciklusa: akkor kell, amikor a környezet már nincs (vagy nem kellene, hogy legyen); a lebontás nem viheti magával |
-| **A chart a telepítő kód mellett** | `modules/karpenter/charts/…` (a modul telepíti, így önálló egység), `platform/charts/…` (a root `gateway.tf` telepíti) |
-| Access entryk a **rootban** (`access.tf`) | Ki fér hozzá a clusterhez: projektdöntés, egy pillantással látszódjon (7.6) |
+| Döntés                                                                          | Miért                                                                                                                                                        |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Három root** (bootstrap, infra, platform) testvérként                         | A `helm`/`kubernetes` provider csak létező clusterhez tud kapcsolódni (tyúk-tojás); a state bucket nem lehet ugyanannak a rootnak a része, amelyik használja |
+| **Modul ott, ahol egységet zár be**                                             | Egy modul = egy komponens minden része (AWS jog + telepítés); a kicsik (StorageClass, gateway) lapos fájlok                                                  |
+| **Modul szintű `count`** a Karpenterre (`count = var.enable_karpenter ? 1 : 0`) | Egy sor kapcsol ki 15+ resource-ot; nem kell minden resource-ra külön `count` és `[0]`. Ugyanígy az observability és a GitOps modul                          |
+| **A költségfigyelő külön root** (`account/`)                                    | Más az életciklusa: akkor kell, amikor a környezet már nincs (vagy nem kellene, hogy legyen); a lebontás nem viheti magával                                  |
+| **A chart a telepítő kód mellett**                                              | `modules/karpenter/charts/…` (a modul telepíti, így önálló egység), `platform/charts/…` (a root `gateway.tf` telepíti)                                       |
+| Access entryk a **rootban** (`access.tf`)                                       | Ki fér hozzá a clusterhez: projektdöntés, egy pillantással látszódjon (7.6)                                                                                  |
 
 ### 13.3 A közös építőkövek
 
@@ -1621,13 +1621,13 @@ Az addonok ezeket a role-okat a `pod_identity_association` blokkjukban kapják (
 
 **Mit kell a Karpenternek adni, és miért:**
 
-| Elem | Mi ez | Miért kell |
-| --- | --- | --- |
-| **Karpenter node role** | Az általa indított node-ok IAM role-ja (mint a 8.2) | Az új node-oknak ugyanúgy kell ECR pull, csatlakozás stb. |
-| **`EC2_LINUX` access entry** a node role-ra | A node-ok Kubernetes identitása | Nélküle az új node-ok sosem lesznek `Ready`-k (8.3) |
-| **Karpenter controller role** (Pod Identity) | A Karpenter pod AWS jogai | EC2 példányokat indít és állít le (tag alapon szűkítve), launch template-eket kezel, instance profile-t hoz létre a node role-ból, és **`iam:PassRole`**-t kap **csak a node role-ra** (4.6) |
-| **SQS sor + EventBridge szabályok** | Az AWS értesítései (spot megszakítás, karbantartás, állapotváltozás) egy sorba kerülnek | A Karpenter előre tudja, ha egy node-ot el fognak venni, és időben átteszi a podokat; a controller role-nak olvasnia kell a sort |
-| **Egy kis, fix managed node group** | Ahol maga a Karpenter fut | A Karpenter nem futhat a saját maga által indított node-on (tyúk-tojás) |
+| Elem                                         | Mi ez                                                                                   | Miért kell                                                                                                                                                                                   |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Karpenter node role**                      | Az általa indított node-ok IAM role-ja (mint a 8.2)                                     | Az új node-oknak ugyanúgy kell ECR pull, csatlakozás stb.                                                                                                                                    |
+| **`EC2_LINUX` access entry** a node role-ra  | A node-ok Kubernetes identitása                                                         | Nélküle az új node-ok sosem lesznek `Ready`-k (8.3)                                                                                                                                          |
+| **Karpenter controller role** (Pod Identity) | A Karpenter pod AWS jogai                                                               | EC2 példányokat indít és állít le (tag alapon szűkítve), launch template-eket kezel, instance profile-t hoz létre a node role-ból, és **`iam:PassRole`**-t kap **csak a node role-ra** (4.6) |
+| **SQS sor + EventBridge szabályok**          | Az AWS értesítései (spot megszakítás, karbantartás, állapotváltozás) egy sorba kerülnek | A Karpenter előre tudja, ha egy node-ot el fognak venni, és időben átteszi a podokat; a controller role-nak olvasnia kell a sort                                                             |
+| **Egy kis, fix managed node group**          | Ahol maga a Karpenter fut                                                               | A Karpenter nem futhat a saját maga által indított node-on (tyúk-tojás)                                                                                                                      |
 
 **A legegyszerűbb, ha a `terraform-aws-modules/eks` modul Karpenter almodulját használod**, mert a controller policy hosszú, és verziónként változik. Ez a fenti elemeket mind létrehozza:
 
@@ -1690,14 +1690,14 @@ spec:
 
 **Lebontás:** a Karpenter node-jai nincsenek a Terraform state-ben. A `terraform destroy` **előtt** töröld a NodePoolokat (`kubectl delete nodepools --all`), és várd meg, amíg a Karpenter leállítja a gépeit; különben a node-ok tovább futnak, és a VPC törlése elakad. (Ha a NodePool egy Helm release-ből jön, a release törlése sem vár a gépek leállítására, ezért ez a lépés akkor is kell.)
 
-**Saját kóddal, modul nélkül** (*így készült a projektben*, tanulási céllal). Az ára: minden Karpenter frissítésnél össze kell vetni a policyt a hivatalos sablonnal. A darabok:
+**Saját kóddal, modul nélkül** (_így készült a projektben_, tanulási céllal). Az ára: minden Karpenter frissítésnél össze kell vetni a policyt a hivatalos sablonnal. A darabok:
 
-| Fájl | Mit tartalmaz | Fejezet |
-| --- | --- | --- |
-| node | külön node role (3 alap policy, CNI policy nélkül), `EC2_LINUX` access entry, discovery tag a cluster SG-n (`aws_ec2_tag`) | 8.2, 8.3, 8.5 |
-| interruption | SQS sor + **queue policy** (resource-based, `events.amazonaws.com` küldhet, HTTPS kötelező) + 4 EventBridge szabály | 4.3, 4.4 |
-| controller | 6 customer managed policy (a 6144 karakteres limit miatt, 4.3), controller role, Pod Identity association | 4.5, 4.6, 9.3 |
-| helm | a Karpenter chart (OCI: `oci://public.ecr.aws/karpenter`) + egy saját kis chart a NodePoolhoz | – |
+| Fájl         | Mit tartalmaz                                                                                                              | Fejezet       |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| node         | külön node role (3 alap policy, CNI policy nélkül), `EC2_LINUX` access entry, discovery tag a cluster SG-n (`aws_ec2_tag`) | 8.2, 8.3, 8.5 |
+| interruption | SQS sor + **queue policy** (resource-based, `events.amazonaws.com` küldhet, HTTPS kötelező) + 4 EventBridge szabály        | 4.3, 4.4      |
+| controller   | 6 customer managed policy (a 6144 karakteres limit miatt, 4.3), controller role, Pod Identity association                  | 4.5, 4.6, 9.3 |
+| helm         | a Karpenter chart (OCI: `oci://public.ecr.aws/karpenter`) + egy saját kis chart a NodePoolhoz                              | –             |
 
 - **A cluster security groupot az EKS hozza létre**, ezért a discovery taget kívülről, `aws_ec2_tag`-gel tesszük rá: egyetlen taget kezel, anélkül hogy a Terraform átvenné az egész SG-t.
 - **A queue policy csak a küldést engedi** (EventBridge). Az **olvasás** joga a controller role identity-based policyjában van; egy accounton belül elég, ha az egyik oldal engedi (4.4).
@@ -1720,11 +1720,11 @@ awk '/^  [A-Za-z]+Policy:$/ {p=$1} /"Sid":/ {gsub(/[",]/, "", $2); print p, $2}'
 
 **A NodePool és az EC2NodeClass telepítése: a CRD csapda.** Ezek CRD-k, és a CRD-ket a Karpenter chart telepíti **ugyanabban az applyban**.
 
-| Lehetőség | Mi a gond / előny |
-| --- | --- |
-| `kubernetes_manifest` | Már a **planben** keresi a CRD-t, ami még nincs a clusterben → az első plan elhasal |
-| `kubectl_manifest` (közösségi `kubectl` provider) | Működik, de plusz, nem HashiCorp provider |
-| **Saját kis Helm chart** + `helm_release` (*a projektben ez*) | A `helm_release` a planben nem ellenőriz CRD-t; az értékek a tfvars-ból jönnek; cluster nélkül tesztelhető (`helm template`) |
+| Lehetőség                                                     | Mi a gond / előny                                                                                                            |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `kubernetes_manifest`                                         | Már a **planben** keresi a CRD-t, ami még nincs a clusterben → az első plan elhasal                                          |
+| `kubectl_manifest` (közösségi `kubectl` provider)             | Működik, de plusz, nem HashiCorp provider                                                                                    |
+| **Saját kis Helm chart** + `helm_release` (_a projektben ez_) | A `helm_release` a planben nem ellenőriz CRD-t; az értékek a tfvars-ból jönnek; cluster nélkül tesztelhető (`helm template`) |
 
 A NodePool hasznos beállításai: **`limits`** (CPU és memória felső korlát az egész poolra: költségvédelem egy elszabadult Deployment ellen), **`disruption.consolidationPolicy: WhenEmptyOrUnderutilized`** (üres vagy alulhasznált node-ok összevonása), **`expireAfter: 720h`** (30 naponta friss node, friss AMI-val).
 
@@ -1732,10 +1732,10 @@ A NodePool hasznos beállításai: **`limits`** (CPU és memória felső korlát
 
 A Gateway API a Kubernetes Ingress utódja: egy **GatewayClass** (melyik megvalósítás), egy **Gateway** (a belépési pont: listenerek, TLS, mely namespace-ekből csatlakozhatnak route-ok) és **HTTPRoute**-ok (útvonalszabályok, az alkalmazások namespace-eiben). Két tipikus megvalósítás EKS-en, **eltérő jogosultsági igénnyel**:
 
-| Megvalósítás | Mi hozza létre a load balancert | Jogosultság |
-| --- | --- | --- |
-| **Clusteren belüli proxy** (Envoy Gateway, NGINX Gateway Fabric) egy `LoadBalancer` Service mögött | Az **LB controller** egy **NLB**-t a proxy Service-éhez | A megvalósítás **csak RBAC**-ot kap (a chart hozza); AWS jogot nem. Az AWS jog az LB controlleré (a táblázat 9. sora) |
-| **AWS Load Balancer Controller** Gateway API támogatással (újabb verziókban) | Az LB controller közvetlenül **ALB**-t (HTTPRoute) vagy NLB-t | Az LB controller meglévő IAM role-ja; a Gateway API funkciót a chartban kell bekapcsolni (ellenőrizd a verziód dokumentációjában, és hogy a policy JSON-ja is az aktuális legyen) |
+| Megvalósítás                                                                                       | Mi hozza létre a load balancert                               | Jogosultság                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Clusteren belüli proxy** (Envoy Gateway, NGINX Gateway Fabric) egy `LoadBalancer` Service mögött | Az **LB controller** egy **NLB**-t a proxy Service-éhez       | A megvalósítás **csak RBAC**-ot kap (a chart hozza); AWS jogot nem. Az AWS jog az LB controlleré (a táblázat 9. sora)                                                             |
+| **AWS Load Balancer Controller** Gateway API támogatással (újabb verziókban)                       | Az LB controller közvetlenül **ALB**-t (HTTPRoute) vagy NLB-t | Az LB controller meglévő IAM role-ja; a Gateway API funkciót a chartban kell bekapcsolni (ellenőrizd a verziód dokumentációjában, és hogy a policy JSON-ja is az aktuális legyen) |
 
 Az első esetben a **Gateway API megvalósítás nem kap IAM role-t**: nem hív AWS-t, csak a Kubernetes objektumokat figyeli és a proxyt konfigurálja. Ez jó példa arra, hogy **nem minden controllernek kell AWS jog**: csak annak, ami ténylegesen AWS erőforrást kezel.
 
@@ -1753,7 +1753,7 @@ resource "helm_release" "gateway" {
 }
 ```
 
-*Példa a projektből: Envoy Gateway egy NLB mögött.* Az Envoy Gateway chartja (`oci://docker.io/envoyproxy`, `gateway-helm`) a Gateway API CRD-ket is telepíti, ezért a saját objektumaink (ugyanúgy, mint a Karpenter NodePoolja) egy kis saját chartból jönnek, **utána**. A lényeg az `EnvoyProxy` objektum: ezzel kapja meg a proxy `LoadBalancer` Service-e azokat az annotációkat, amikből az **LB controller** NLB-t hoz létre:
+_Példa a projektből: Envoy Gateway egy NLB mögött._ Az Envoy Gateway chartja (`oci://docker.io/envoyproxy`, `gateway-helm`) a Gateway API CRD-ket is telepíti, ezért a saját objektumaink (ugyanúgy, mint a Karpenter NodePoolja) egy kis saját chartból jönnek, **utána**. A lényeg az `EnvoyProxy` objektum: ezzel kapja meg a proxy `LoadBalancer` Service-e azokat az annotációkat, amikből az **LB controller** NLB-t hoz létre:
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -1777,7 +1777,7 @@ spec:
   parametersRef: { group: gateway.envoyproxy.io, kind: EnvoyProxy, name: nlb, namespace: gateway }
 ```
 
-**Hol fut a proxy?** A `Gateway` objektum a `gateway` namespace-ben van, a proxy maga (a Deployment és a `LoadBalancer` Service, amiből az NLB lesz) viszont **nem**: az Envoy Gateway a **saját** namespace-ében, az `envoy-gateway-system`-ben futtatja (az LB controller is ezért nevezi az NLB-t `k8s-envoygat-…`-nak: `k8s-<namespace>-<service>`). *Az első éles futás mutatta meg (17. fejezet).* Megkeresni: `kubectl get deploy,svc -A -l gateway.envoyproxy.io/owning-gateway-name=<a Gateway neve>`.
+**Hol fut a proxy?** A `Gateway` objektum a `gateway` namespace-ben van, a proxy maga (a Deployment és a `LoadBalancer` Service, amiből az NLB lesz) viszont **nem**: az Envoy Gateway a **saját** namespace-ében, az `envoy-gateway-system`-ben futtatja (az LB controller is ezért nevezi az NLB-t `k8s-envoygat-…`-nak: `k8s-<namespace>-<service>`). _Az első éles futás mutatta meg (17. fejezet)._ Megkeresni: `kubectl get deploy,svc -A -l gateway.envoyproxy.io/owning-gateway-name=<a Gateway neve>`.
 
 Hogy egy mező a használt verzióban létezik-e, cluster nélkül is ellenőrizhető: `helm show crds <chart> --version <verzió> | grep -c 'envoyService:'`. A `depends_on` egy **egész modulra** is mutathat (`depends_on = [module.lb_controller]`).
 
@@ -1785,10 +1785,10 @@ Hogy egy mező a használt verzióban létezik-e, cluster nélkül is ellenőriz
 
 A Gateway API-t **szerepkörökre** tervezték, és ezt az **RBAC** kényszeríti ki. Ez remek gyakorló példa arra, mikor kell `kubernetes_groups` + saját Role (7.3):
 
-| Szerep | Mit kezel | Hogyan kapja |
-| --- | --- | --- |
-| Platform csapat | `GatewayClass`, `Gateway` (a belépési pont, TLS) | access entry + `AmazonEKSClusterAdminPolicy` (vagy egy szűkebb saját ClusterRole) |
-| Alkalmazás fejlesztők | `HTTPRoute` a **saját namespace-ükben**, Gateway-t nem | access entry + `kubernetes_groups = ["team-a-devs"]` + az alábbi Role |
+| Szerep                | Mit kezel                                              | Hogyan kapja                                                                      |
+| --------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| Platform csapat       | `GatewayClass`, `Gateway` (a belépési pont, TLS)       | access entry + `AmazonEKSClusterAdminPolicy` (vagy egy szűkebb saját ClusterRole) |
+| Alkalmazás fejlesztők | `HTTPRoute` a **saját namespace-ükben**, Gateway-t nem | access entry + `kubernetes_groups = ["team-a-devs"]` + az alábbi Role             |
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1821,7 +1821,7 @@ Mellé a fejlesztőknek általában a saját namespace-ükben a szokásos jogok 
 
 A **Gateway** oldalán az `allowedRoutes` mondja meg, mely namespace-ekből csatlakozhatnak route-ok; ha egy route egy **másik** namespace Service-ére hivatkozna, a cél namespace-nek egy **ReferenceGrant**-tel kell ezt engedélyeznie. Így a jogosultság nem csak RBAC-ban, hanem magukban a Gateway API objektumokban is megjelenik.
 
-*Példa a projektből:* a publikus Gateway **nem** fogad el route-ot bármelyik namespace-ből (`from: All`), csak a megjelöltekből. Így egy tetszőleges namespace nem tud útvonalakat „elvenni” a publikus belépési ponton:
+_Példa a projektből:_ a publikus Gateway **nem** fogad el route-ot bármelyik namespace-ből (`from: All`), csak a megjelöltekből. Így egy tetszőleges namespace nem tud útvonalakat „elvenni” a publikus belépési ponton:
 
 ```yaml
 listeners:
@@ -1857,39 +1857,39 @@ A **template-hez** (1–11.) ilyenkor nem kell nyúlni: az új alkalmazások **m
 
 ### 14.1 Tünet → ok → ellenőrzés
 
-| Tünet | Valószínű ok | Ellenőrzés |
-| --- | --- | --- |
-| `kubectl`: „You must be logged in to the server (Unauthorized)” | Nincs access entry az aktuális IAM identitásodra, vagy rossz AWS profillal vagy | `aws sts get-caller-identity` (ki vagy?), `aws eks list-access-entries` (rajta vagy?) |
-| `kubectl`: „… is forbidden: User … cannot list resource …” | Van access entry, de kevés a jog vagy rossz a scope | `kubectl auth whoami`, `kubectl auth can-i --list -n <ns>`, `aws eks list-associated-access-policies` |
-| Új node-ok `NotReady`, vagy meg sem jelennek a `kubectl get nodes`-ban | Hiányzik az `EC2_LINUX` access entry (Karpenter, self-managed) | `aws eks list-access-entries`; a node-on a kubelet logja (SSM-mel: `journalctl -u kubelet`) |
-| `ImagePullBackOff` ECR image-nél | A **node role**-ból hiányzik az ECR pull jog, vagy másik accountban van a repó (repository policy kell) | `kubectl describe pod` → Events; a node role policyjai |
-| A podban `AccessDenied` egy AWS hívásnál | A pod rossz role-lal hív (pl. a node role-lal), vagy a role policyja kevés | lent a 14.2 |
-| A podban timeout egy AWS hívásnál | A pod az IMDS-hez fordul (a Pod Identity / IRSA nem működik), és a hop limit 1 megfogja; vagy nincs kimenő hálózat (NAT, VPC endpoint) | lent a 14.2 |
-| PersistentVolumeClaim `Pending` | Az EBS CSI drivernek nincs role-ja | `kubectl describe pvc`; az `ebs-csi-controller` logja |
-| A Service / Ingress mögé nem jön létre load balancer | Az LB controller role-ja hiányzik vagy rossz, vagy hiányoznak a subnet tagek | `kubectl logs -n kube-system deploy/aws-load-balancer-controller` |
-| A Karpenter nem indít node-ot | A controller role kevés (pl. `iam:PassRole` hiányzik a node role-ra), vagy a NodePool limitje betelt | `kubectl logs -n kube-system deploy/karpenter`; `kubectl describe nodepool` |
-| A GitHub Actions: „Not authorized to perform sts:AssumeRoleWithWebIdentity” | A trust policy `sub`-ja nem egyezik (más branch, PR, environment; vagy a repó **immutable subject**et küld: `owner@id/repo@id`, 10.2), vagy hiányzik az `id-token: write` | `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` vs. `aws iam get-role --role-name <role> --query 'Role.AssumeRolePolicyDocument.Statement[].Condition'`; a provider audience-e: `aws iam get-open-id-connect-provider` |
-| Új node-ok `NotReady`, a kubelet logjában „cni plugin not initialized” | Nincs CNI: `bootstrap_self_managed_addons = false` mellett a `vpc-cni` addon hiányzik, vagy a node group **előtte** jött létre; vagy a CNI role-ja / associationje rossz (elírt ServiceAccount) | `aws eks describe-addon --addon-name vpc-cni`; `kubectl get pods -n kube-system -l k8s-app=aws-node`; `aws eks list-pod-identity-associations` |
-| Egy addon `DEGRADED`, a Terraform timeoutig vár | Deployment alapú addon (pl. `coredns`, EBS CSI) a node group **előtt** jött létre, nincs hova ütemezni | `aws eks describe-addon --query 'addon.health'`; a sorrend a Terraformban (`depends_on`) |
-| A CloudWatch log group a `destroy` után is megmarad és számláz | Az EKS hozta létre magától („never expire”), nincs a state-ben | A log groupot a cluster **előtt**, a pontos névvel (`/aws/eks/<cluster>/cluster`) Terraformból hozd létre |
-| Az LB controller (vagy egy másik controller) podja nem indul, a logban timeout az IMDS felé | Hop limit 1 mellett nem éri el az IMDS-t, és onnan akarná kiolvasni a régiót / a VPC-t (8.4) | Add meg a Helm értékekben: LB controller `region` + `vpcId`, Karpenter `AWS_REGION` |
-| Az apply `LimitExceeded: Cannot exceed quota for PolicySize: 6144` hibával áll meg | Egy managed policy túl hosszú (4.3); a `plan` ezt nem mutatja | Bontsd több policyra felelősség szerint (mint a hivatalos Karpenter sablon) |
-| A `destroy` után egy NLB megmarad és számláz | Az LB controller előbb törlődött, mint a Service, amihez az NLB tartozott | `depends_on`: a gateway / a Service-ek az LB controller **után** jöjjenek létre (így előtte törlődnek) |
-| A `destroy`-ban a VPC törlése percekig (akár a timeoutig) áll | Az LB controller **security groupjai** (`k8s-…`) bent maradtak: az NLB után, kicsit később törölné őket, de addigra őt is törölték (17. fejezet) | `aws ec2 describe-security-groups --filters Name=vpc-id,Values=<vpc>`; a Gatewayt / Service-eket a controller **működése közben** töröld, és várd meg a `elbv2.k8s.aws/cluster` tagű SG-k eltűnését |
-| A `default_tags` tagjei (pl. `Project`, `Owner`) hiányoznak a node-okról, kötetekről, load balancerekről | Ezeket nem a Terraform hozza létre, hanem egy controller vagy a node group (4.5) | `aws resourcegroupstaggingapi get-resources --tag-filters Key=Owner,Values=<owner>`; a controller saját tag beállítása (4.5 táblázat) |
-| A `destroy` után EC2 példányok futnak tovább, a VPC törlése elakad | A Karpenter node-jai nincsenek a state-ben (13.4) | `kubectl delete nodepools --all`, és megvárni a node-ok eltűnését a `destroy` **előtt** |
-| PVC `Pending`, a podnak nincs tárhelye | Nincs **default** StorageClass, vagy a PVC egy nem létező class-t kér (9.6) | `kubectl get storageclass` (melyik a `(default)`); `kubectl describe pvc` |
-| A HTTPRoute létrejön, de nem kap forgalmat | A namespace-e nem felel meg a Gateway `allowedRoutes`-ának (pl. hiányzó label) (13.6) | `kubectl describe httproute <név>` → `Accepted`; `kubectl get ns --show-labels` |
-| A Terraform első planje: `no matches for kind "NodePool"` | `kubernetes_manifest` egy CRD-vel, amit ugyanaz az apply telepítene (13.4) | Saját Helm chart `helm_release`-szel (vagy a CRD-t telepítő release előbb, külön applyban) |
-| `helm template`: `invalid map key` egy `{{ … }}` sornál | Egy YAML formázó (pl. Prettier) a `{{ }}`-t `{ { } }`-re írta át | `.prettierignore`: `**/charts/*/templates/`; a templateket a `helm lint` / `helm template` ellenőrzi, nem a szerkesztő |
-| A policy szimulátor `allowed`-ot mond, a valódi hívás mégis `AccessDeniedException` (pl. „Linked account doesn't have access to cost allocation tags”) | Nem IAM tiltás: a **szolgáltatás saját szabálya** (itt: egy Organization tag accountja nem kezelheti a cost allocation tageket); a szimulátor ezt nem látja (18.5) | A hibaüzenet szövege; a szolgáltatás dokumentációja („member account”, „management account”) |
-| Bedrock: „The provided model identifier is invalid” / „not available for this account” egy **listázott** modellre | A modell a régióban létezik, de **ebben az accountban** nem hívható (18.4) | Egy próbahívás a CLI-ből (`aws bedrock-runtime converse …`) a kód előtt; egy EU / US inference profile ID (`eu.…`) |
-| Bedrock: `ResourceNotFoundException: Model use case details have not been submitted` | Az Anthropic modellekhez accountonként egyszer ki kell tölteni egy use case űrlapot; ez nem IAM (18.4) | Bedrock konzol → Model catalog → a modell; kb. 15 perc után él |
-| Egy Lambda `AccessDenied` egy `Describe…` vagy `ce:GetCostAndUsage` hívásnál | A függvény role-jából hiányzik az action, vagy a resource-ra szűkítve van, pedig az API nem támogat resource szintű jogot (`"*"` kell) | `aws iam simulate-principal-policy --policy-source-arn <a függvény role-ja> …`; a Service Authorization Reference „Resource types” oszlopa |
-| Az Alloy (vagy más log gyűjtő) nem fér hozzá a node `/var/log/pods` mappájához, `permission denied`, pedig root | **SELinux** a node-on (Bottlerocket): egy konténer a host fájljait csak privilegizáltan olvashatja (19.2) | `kubectl -n monitoring logs ds/alloy`; megoldás: a logokat a Kubernetes API-n át olvasni (`pods/log` RBAC) |
-| Argo CD: „namespace X is not permitted in project” / „resource … is not permitted in project” | Az **AppProject** tiltja: platform namespace, vagy cluster szintű objektum (pl. `Namespace`) a manifestekben (20.3) | `kubectl -n argocd describe application <app>`; `kubectl -n argocd get appproject project -o yaml` |
-| Argo CD ApplicationSet: `authentication required` | A repó privát, az Argo CD-nek nincs hozzá credentialje (20.5) | `kubectl -n argocd describe applicationset project-apps`; a repó láthatósága |
-| A lebontás után az `argocd` namespace `Terminating`-ben ragad | Applicationök maradtak a `resources-finalizer.argoproj.io` finalizerrel, de az Argo CD, ami levenné, már nem fut (20.6) | `kubectl -n argocd get applications`; a lebontás előbb törölje az ApplicationSetet és az Applicationöket, amíg az Argo CD fut |
+| Tünet                                                                                                                                                  | Valószínű ok                                                                                                                                                                                    | Ellenőrzés                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kubectl`: „You must be logged in to the server (Unauthorized)”                                                                                        | Nincs access entry az aktuális IAM identitásodra, vagy rossz AWS profillal vagy                                                                                                                 | `aws sts get-caller-identity` (ki vagy?), `aws eks list-access-entries` (rajta vagy?)                                                                                                                                               |
+| `kubectl`: „… is forbidden: User … cannot list resource …”                                                                                             | Van access entry, de kevés a jog vagy rossz a scope                                                                                                                                             | `kubectl auth whoami`, `kubectl auth can-i --list -n <ns>`, `aws eks list-associated-access-policies`                                                                                                                               |
+| Új node-ok `NotReady`, vagy meg sem jelennek a `kubectl get nodes`-ban                                                                                 | Hiányzik az `EC2_LINUX` access entry (Karpenter, self-managed)                                                                                                                                  | `aws eks list-access-entries`; a node-on a kubelet logja (SSM-mel: `journalctl -u kubelet`)                                                                                                                                         |
+| `ImagePullBackOff` ECR image-nél                                                                                                                       | A **node role**-ból hiányzik az ECR pull jog, vagy másik accountban van a repó (repository policy kell)                                                                                         | `kubectl describe pod` → Events; a node role policyjai                                                                                                                                                                              |
+| A podban `AccessDenied` egy AWS hívásnál                                                                                                               | A pod rossz role-lal hív (pl. a node role-lal), vagy a role policyja kevés                                                                                                                      | lent a 14.2                                                                                                                                                                                                                         |
+| A podban timeout egy AWS hívásnál                                                                                                                      | A pod az IMDS-hez fordul (a Pod Identity / IRSA nem működik), és a hop limit 1 megfogja; vagy nincs kimenő hálózat (NAT, VPC endpoint)                                                          | lent a 14.2                                                                                                                                                                                                                         |
+| PersistentVolumeClaim `Pending`                                                                                                                        | Az EBS CSI drivernek nincs role-ja                                                                                                                                                              | `kubectl describe pvc`; az `ebs-csi-controller` logja                                                                                                                                                                               |
+| A Service / Ingress mögé nem jön létre load balancer                                                                                                   | Az LB controller role-ja hiányzik vagy rossz, vagy hiányoznak a subnet tagek                                                                                                                    | `kubectl logs -n kube-system deploy/aws-load-balancer-controller`                                                                                                                                                                   |
+| A Karpenter nem indít node-ot                                                                                                                          | A controller role kevés (pl. `iam:PassRole` hiányzik a node role-ra), vagy a NodePool limitje betelt                                                                                            | `kubectl logs -n kube-system deploy/karpenter`; `kubectl describe nodepool`                                                                                                                                                         |
+| A GitHub Actions: „Not authorized to perform sts:AssumeRoleWithWebIdentity”                                                                            | A trust policy `sub`-ja nem egyezik (más branch, PR, environment; vagy a repó **immutable subject**et küld: `owner@id/repo@id`, 10.2), vagy hiányzik az `id-token: write`                       | `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` vs. `aws iam get-role --role-name <role> --query 'Role.AssumeRolePolicyDocument.Statement[].Condition'`; a provider audience-e: `aws iam get-open-id-connect-provider` |
+| Új node-ok `NotReady`, a kubelet logjában „cni plugin not initialized”                                                                                 | Nincs CNI: `bootstrap_self_managed_addons = false` mellett a `vpc-cni` addon hiányzik, vagy a node group **előtte** jött létre; vagy a CNI role-ja / associationje rossz (elírt ServiceAccount) | `aws eks describe-addon --addon-name vpc-cni`; `kubectl get pods -n kube-system -l k8s-app=aws-node`; `aws eks list-pod-identity-associations`                                                                                      |
+| Egy addon `DEGRADED`, a Terraform timeoutig vár                                                                                                        | Deployment alapú addon (pl. `coredns`, EBS CSI) a node group **előtt** jött létre, nincs hova ütemezni                                                                                          | `aws eks describe-addon --query 'addon.health'`; a sorrend a Terraformban (`depends_on`)                                                                                                                                            |
+| A CloudWatch log group a `destroy` után is megmarad és számláz                                                                                         | Az EKS hozta létre magától („never expire”), nincs a state-ben                                                                                                                                  | A log groupot a cluster **előtt**, a pontos névvel (`/aws/eks/<cluster>/cluster`) Terraformból hozd létre                                                                                                                           |
+| Az LB controller (vagy egy másik controller) podja nem indul, a logban timeout az IMDS felé                                                            | Hop limit 1 mellett nem éri el az IMDS-t, és onnan akarná kiolvasni a régiót / a VPC-t (8.4)                                                                                                    | Add meg a Helm értékekben: LB controller `region` + `vpcId`, Karpenter `AWS_REGION`                                                                                                                                                 |
+| Az apply `LimitExceeded: Cannot exceed quota for PolicySize: 6144` hibával áll meg                                                                     | Egy managed policy túl hosszú (4.3); a `plan` ezt nem mutatja                                                                                                                                   | Bontsd több policyra felelősség szerint (mint a hivatalos Karpenter sablon)                                                                                                                                                         |
+| A `destroy` után egy NLB megmarad és számláz                                                                                                           | Az LB controller előbb törlődött, mint a Service, amihez az NLB tartozott                                                                                                                       | `depends_on`: a gateway / a Service-ek az LB controller **után** jöjjenek létre (így előtte törlődnek)                                                                                                                              |
+| A `destroy`-ban a VPC törlése percekig (akár a timeoutig) áll                                                                                          | Az LB controller **security groupjai** (`k8s-…`) bent maradtak: az NLB után, kicsit később törölné őket, de addigra őt is törölték (17. fejezet)                                                | `aws ec2 describe-security-groups --filters Name=vpc-id,Values=<vpc>`; a Gatewayt / Service-eket a controller **működése közben** töröld, és várd meg a `elbv2.k8s.aws/cluster` tagű SG-k eltűnését                                 |
+| A `default_tags` tagjei (pl. `Project`, `Owner`) hiányoznak a node-okról, kötetekről, load balancerekről                                               | Ezeket nem a Terraform hozza létre, hanem egy controller vagy a node group (4.5)                                                                                                                | `aws resourcegroupstaggingapi get-resources --tag-filters Key=Owner,Values=<owner>`; a controller saját tag beállítása (4.5 táblázat)                                                                                               |
+| A `destroy` után EC2 példányok futnak tovább, a VPC törlése elakad                                                                                     | A Karpenter node-jai nincsenek a state-ben (13.4)                                                                                                                                               | `kubectl delete nodepools --all`, és megvárni a node-ok eltűnését a `destroy` **előtt**                                                                                                                                             |
+| PVC `Pending`, a podnak nincs tárhelye                                                                                                                 | Nincs **default** StorageClass, vagy a PVC egy nem létező class-t kér (9.6)                                                                                                                     | `kubectl get storageclass` (melyik a `(default)`); `kubectl describe pvc`                                                                                                                                                           |
+| A HTTPRoute létrejön, de nem kap forgalmat                                                                                                             | A namespace-e nem felel meg a Gateway `allowedRoutes`-ának (pl. hiányzó label) (13.6)                                                                                                           | `kubectl describe httproute <név>` → `Accepted`; `kubectl get ns --show-labels`                                                                                                                                                     |
+| A Terraform első planje: `no matches for kind "NodePool"`                                                                                              | `kubernetes_manifest` egy CRD-vel, amit ugyanaz az apply telepítene (13.4)                                                                                                                      | Saját Helm chart `helm_release`-szel (vagy a CRD-t telepítő release előbb, külön applyban)                                                                                                                                          |
+| `helm template`: `invalid map key` egy `{{ … }}` sornál                                                                                                | Egy YAML formázó (pl. Prettier) a `{{ }}`-t `{ { } }`-re írta át                                                                                                                                | `.prettierignore`: `**/charts/*/templates/`; a templateket a `helm lint` / `helm template` ellenőrzi, nem a szerkesztő                                                                                                              |
+| A policy szimulátor `allowed`-ot mond, a valódi hívás mégis `AccessDeniedException` (pl. „Linked account doesn't have access to cost allocation tags”) | Nem IAM tiltás: a **szolgáltatás saját szabálya** (itt: egy Organization tag accountja nem kezelheti a cost allocation tageket); a szimulátor ezt nem látja (18.5)                              | A hibaüzenet szövege; a szolgáltatás dokumentációja („member account”, „management account”)                                                                                                                                        |
+| Bedrock: „The provided model identifier is invalid” / „not available for this account” egy **listázott** modellre                                      | A modell a régióban létezik, de **ebben az accountban** nem hívható (18.4)                                                                                                                      | Egy próbahívás a CLI-ből (`aws bedrock-runtime converse …`) a kód előtt; egy EU / US inference profile ID (`eu.…`)                                                                                                                  |
+| Bedrock: `ResourceNotFoundException: Model use case details have not been submitted`                                                                   | Az Anthropic modellekhez accountonként egyszer ki kell tölteni egy use case űrlapot; ez nem IAM (18.4)                                                                                          | Bedrock konzol → Model catalog → a modell; kb. 15 perc után él                                                                                                                                                                      |
+| Egy Lambda `AccessDenied` egy `Describe…` vagy `ce:GetCostAndUsage` hívásnál                                                                           | A függvény role-jából hiányzik az action, vagy a resource-ra szűkítve van, pedig az API nem támogat resource szintű jogot (`"*"` kell)                                                          | `aws iam simulate-principal-policy --policy-source-arn <a függvény role-ja> …`; a Service Authorization Reference „Resource types” oszlopa                                                                                          |
+| Az Alloy (vagy más log gyűjtő) nem fér hozzá a node `/var/log/pods` mappájához, `permission denied`, pedig root                                        | **SELinux** a node-on (Bottlerocket): egy konténer a host fájljait csak privilegizáltan olvashatja (19.2)                                                                                       | `kubectl -n monitoring logs ds/alloy`; megoldás: a logokat a Kubernetes API-n át olvasni (`pods/log` RBAC)                                                                                                                          |
+| Argo CD: „namespace X is not permitted in project” / „resource … is not permitted in project”                                                          | Az **AppProject** tiltja: platform namespace, vagy cluster szintű objektum (pl. `Namespace`) a manifestekben (20.3)                                                                             | `kubectl -n argocd describe application <app>`; `kubectl -n argocd get appproject project -o yaml`                                                                                                                                  |
+| Argo CD ApplicationSet: `authentication required`                                                                                                      | A repó privát, az Argo CD-nek nincs hozzá credentialje (20.5)                                                                                                                                   | `kubectl -n argocd describe applicationset project-apps`; a repó láthatósága                                                                                                                                                        |
+| A lebontás után az `argocd` namespace `Terminating`-ben ragad                                                                                          | Applicationök maradtak a `resources-finalizer.argoproj.io` finalizerrel, de az Argo CD, ami levenné, már nem fut (20.6)                                                                         | `kubectl -n argocd get applications`; a lebontás előbb törölje az ApplicationSetet és az Applicationöket, amíg az Argo CD fut                                                                                                       |
 
 ### 14.2 Egy pod AWS identitásának ellenőrzése lépésről lépésre
 
@@ -1984,80 +1984,80 @@ aws eks list-associated-access-policies --cluster-name my-cluster --principal-ar
 
 ### 15.2 Szótár: Terraform
 
-| Terraform név | Mit csinál |
-| --- | --- |
-| `aws_iam_role` | IAM role; az `assume_role_policy` a trust policy (KI veheti fel) |
-| `data "aws_iam_policy_document"` | Policy JSON előállítása HCL-ből (trust vagy permission); maga nem hoz létre semmit |
-| `aws_iam_policy` | Customer managed policy (pl. a LB controller JSON-ja `file()`-lal) |
-| `aws_iam_role_policy_attachment` | Egy managed policy (AWS vagy customer managed) csatolása egy role-hoz (MIT tehet) |
-| `aws_iam_role_policy` | Inline policy a role-on |
-| `aws_iam_instance_profile` | Egy EC2 példány ezen át kapja a role-t (managed node groupnál és Karpenternél nem kell kézzel) |
-| `aws_iam_openid_connect_provider` | Egy OIDC issuer (token-kiadó) bemutatása az IAM-nek: az EKS clusteré (IRSA) vagy a GitHubé (CI) |
-| `aws_eks_cluster` → `access_config` | `authentication_mode`, `bootstrap_cluster_creator_admin_permissions` |
-| `aws_eks_access_entry` | Egy IAM principal felvétele a clusterbe (`STANDARD`, `EC2_LINUX`, `EC2_WINDOWS`); opcionálisan `kubernetes_groups` |
-| `aws_eks_access_policy_association` | Access policy rendelése egy access entryhez, `cluster` vagy `namespace` scope-pal |
-| `aws_eks_pod_identity_association` | Pod Identity: cluster + namespace + ServiceAccount → IAM role |
-| `aws_eks_addon` → `pod_identity_association` / `service_account_role_arn` | IAM role adása egy addonnak (Pod Identity / IRSA) |
-| `data "aws_caller_identity"` | Ki futtatja a Terraformot (account ID, ARN) |
-| `data "aws_eks_cluster"` | Egy létező cluster adatai név alapján (endpoint, CA, VPC, cluster SG); a platform root providerei ebből lépnek be |
-| `data "aws_eks_addon_version"` | Egy addon legfrissebb, a Kubernetes verzióhoz illő változata (`most_recent = true`) |
-| `aws_ec2_tag` | Egyetlen tag egy **más által létrehozott** erőforráson (pl. az EKS cluster SG-n), az egész erőforrás átvétele nélkül |
-| `aws_sqs_queue_policy` | Egy SQS sor resource-based policyja (ki küldhet bele) |
-| `aws_cloudwatch_event_rule` / `_target` | EventBridge szabály (milyen esemény) és cél (hova menjen, pl. SQS) |
-| `helm_release` | Egy Helm chart telepítése; a `chart` lehet repó, OCI cím vagy **helyi mappa** (`${path.module}/charts/…`) |
-| `module "x" { count = … }` | Egy egész modul ki- és bekapcsolása; hivatkozás: `module.x[0].<output>` |
-| `kubernetes_storage_class_v1` | StorageClass (a kubernetes provider 3.x-ben mindig a `_v1`-es neveket használd) |
-| `aws_lambda_function` → `role` | Egy Lambda függvény és az execution role-ja (amit a függvény futás közben felvesz) |
-| `aws_scheduler_schedule` → `target.role_arn` | EventBridge Scheduler ütemezés; a role, amivel az ütemező a célt (pl. a függvényt) elindítja |
-| `aws:SourceAccount`, `aws:SourceArn` (condition kulcsok) | Egy service principal trust policyjában: csak ennek az accountnak / ennek az erőforrásnak a nevében veheti fel a szolgáltatás a role-t (confused deputy védelem, 18.2) |
-| `aws_budgets_budget` → `subscriber_email_addresses` | Budget riasztás közvetlenül e-mailre: nem kell SNS topic és topic policy |
-| `aws_ce_cost_allocation_tag` | Egy tag aktiválása a költségadatokban (csak saját vagy menedzsment accountban, 16. fejezet) |
-| `random_password` | Generált jelszó a Terraformban (a state-be kerül; a kimenet `sensitive`) |
+| Terraform név                                                             | Mit csinál                                                                                                                                                             |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aws_iam_role`                                                            | IAM role; az `assume_role_policy` a trust policy (KI veheti fel)                                                                                                       |
+| `data "aws_iam_policy_document"`                                          | Policy JSON előállítása HCL-ből (trust vagy permission); maga nem hoz létre semmit                                                                                     |
+| `aws_iam_policy`                                                          | Customer managed policy (pl. a LB controller JSON-ja `file()`-lal)                                                                                                     |
+| `aws_iam_role_policy_attachment`                                          | Egy managed policy (AWS vagy customer managed) csatolása egy role-hoz (MIT tehet)                                                                                      |
+| `aws_iam_role_policy`                                                     | Inline policy a role-on                                                                                                                                                |
+| `aws_iam_instance_profile`                                                | Egy EC2 példány ezen át kapja a role-t (managed node groupnál és Karpenternél nem kell kézzel)                                                                         |
+| `aws_iam_openid_connect_provider`                                         | Egy OIDC issuer (token-kiadó) bemutatása az IAM-nek: az EKS clusteré (IRSA) vagy a GitHubé (CI)                                                                        |
+| `aws_eks_cluster` → `access_config`                                       | `authentication_mode`, `bootstrap_cluster_creator_admin_permissions`                                                                                                   |
+| `aws_eks_access_entry`                                                    | Egy IAM principal felvétele a clusterbe (`STANDARD`, `EC2_LINUX`, `EC2_WINDOWS`); opcionálisan `kubernetes_groups`                                                     |
+| `aws_eks_access_policy_association`                                       | Access policy rendelése egy access entryhez, `cluster` vagy `namespace` scope-pal                                                                                      |
+| `aws_eks_pod_identity_association`                                        | Pod Identity: cluster + namespace + ServiceAccount → IAM role                                                                                                          |
+| `aws_eks_addon` → `pod_identity_association` / `service_account_role_arn` | IAM role adása egy addonnak (Pod Identity / IRSA)                                                                                                                      |
+| `data "aws_caller_identity"`                                              | Ki futtatja a Terraformot (account ID, ARN)                                                                                                                            |
+| `data "aws_eks_cluster"`                                                  | Egy létező cluster adatai név alapján (endpoint, CA, VPC, cluster SG); a platform root providerei ebből lépnek be                                                      |
+| `data "aws_eks_addon_version"`                                            | Egy addon legfrissebb, a Kubernetes verzióhoz illő változata (`most_recent = true`)                                                                                    |
+| `aws_ec2_tag`                                                             | Egyetlen tag egy **más által létrehozott** erőforráson (pl. az EKS cluster SG-n), az egész erőforrás átvétele nélkül                                                   |
+| `aws_sqs_queue_policy`                                                    | Egy SQS sor resource-based policyja (ki küldhet bele)                                                                                                                  |
+| `aws_cloudwatch_event_rule` / `_target`                                   | EventBridge szabály (milyen esemény) és cél (hova menjen, pl. SQS)                                                                                                     |
+| `helm_release`                                                            | Egy Helm chart telepítése; a `chart` lehet repó, OCI cím vagy **helyi mappa** (`${path.module}/charts/…`)                                                              |
+| `module "x" { count = … }`                                                | Egy egész modul ki- és bekapcsolása; hivatkozás: `module.x[0].<output>`                                                                                                |
+| `kubernetes_storage_class_v1`                                             | StorageClass (a kubernetes provider 3.x-ben mindig a `_v1`-es neveket használd)                                                                                        |
+| `aws_lambda_function` → `role`                                            | Egy Lambda függvény és az execution role-ja (amit a függvény futás közben felvesz)                                                                                     |
+| `aws_scheduler_schedule` → `target.role_arn`                              | EventBridge Scheduler ütemezés; a role, amivel az ütemező a célt (pl. a függvényt) elindítja                                                                           |
+| `aws:SourceAccount`, `aws:SourceArn` (condition kulcsok)                  | Egy service principal trust policyjában: csak ennek az accountnak / ennek az erőforrásnak a nevében veheti fel a szolgáltatás a role-t (confused deputy védelem, 18.2) |
+| `aws_budgets_budget` → `subscriber_email_addresses`                       | Budget riasztás közvetlenül e-mailre: nem kell SNS topic és topic policy                                                                                               |
+| `aws_ce_cost_allocation_tag`                                              | Egy tag aktiválása a költségadatokban (csak saját vagy menedzsment accountban, 16. fejezet)                                                                            |
+| `random_password`                                                         | Generált jelszó a Terraformban (a state-be kerül; a kimenet `sensitive`)                                                                                               |
 
 ### 15.3 Szótár: Kubernetes objektumok és fogalmak
 
-| Név | Mit jelent |
-| --- | --- |
-| `ServiceAccount` | Egy pod identitása a clusterben; EKS-en a horgony, amihez IAM role köthető |
-| `Role` / `ClusterRole` | MIT lehet csinálni (namespace / cluster szinten) |
-| `RoleBinding` / `ClusterRoleBinding` | KINEK adjuk (ServiceAccount, user, group) |
-| `system:serviceaccount:<ns>:<sa>` | Egy ServiceAccount teljes neve (IRSA `sub`, `--as`) |
-| `system:node:<név>`, `system:nodes` | A node-ok automatikus identitása (`EC2_LINUX` access entryből) |
-| Node Authorizer, NodeRestriction | A beépített mechanizmusok, amelyek a node-ok jogait adják és a saját node-jukra szűkítik |
-| `automountServiceAccountToken: false` | Ne kerüljön token a podba, ha nem hívja a Kubernetes API-t |
-| `eks.amazonaws.com/role-arn` | Az IRSA annotáció a ServiceAccounton |
-| `EC2NodeClass` / `NodePool` (Karpenter) | **Hogyan** nézzen ki egy node AWS szinten (AMI, role, subnet, SG, IMDS, diszk) / **milyen és mennyi** node lehet (típusok, limitek, konszolidáció) |
-| `GatewayClass` / `Gateway` / `HTTPRoute` | Ki valósítja meg / a belépési pont (listenerek, `allowedRoutes`) / útvonalszabályok az app namespace-ében |
-| `EnvoyProxy` (Envoy Gateway) | A proxy telepítési beállításai, pl. a Service NLB annotációi |
-| `StorageClass` / `PersistentVolumeClaim` | Milyen tárhely jöjjön létre (pl. gp3 EBS) / egy pod tárhely-kérése |
-| `pods/log`, `pods/portforward`, `services/proxy` | **Subresource**-ok: külön RBAC jog kell a pod logjának olvasásához, a port-forwardhoz, és egy Service API serveren át történő eléréséhez (19.3) |
+| Név                                                       | Mit jelent                                                                                                                                                                               |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ServiceAccount`                                          | Egy pod identitása a clusterben; EKS-en a horgony, amihez IAM role köthető                                                                                                               |
+| `Role` / `ClusterRole`                                    | MIT lehet csinálni (namespace / cluster szinten)                                                                                                                                         |
+| `RoleBinding` / `ClusterRoleBinding`                      | KINEK adjuk (ServiceAccount, user, group)                                                                                                                                                |
+| `system:serviceaccount:<ns>:<sa>`                         | Egy ServiceAccount teljes neve (IRSA `sub`, `--as`)                                                                                                                                      |
+| `system:node:<név>`, `system:nodes`                       | A node-ok automatikus identitása (`EC2_LINUX` access entryből)                                                                                                                           |
+| Node Authorizer, NodeRestriction                          | A beépített mechanizmusok, amelyek a node-ok jogait adják és a saját node-jukra szűkítik                                                                                                 |
+| `automountServiceAccountToken: false`                     | Ne kerüljön token a podba, ha nem hívja a Kubernetes API-t                                                                                                                               |
+| `eks.amazonaws.com/role-arn`                              | Az IRSA annotáció a ServiceAccounton                                                                                                                                                     |
+| `EC2NodeClass` / `NodePool` (Karpenter)                   | **Hogyan** nézzen ki egy node AWS szinten (AMI, role, subnet, SG, IMDS, diszk) / **milyen és mennyi** node lehet (típusok, limitek, konszolidáció)                                       |
+| `GatewayClass` / `Gateway` / `HTTPRoute`                  | Ki valósítja meg / a belépési pont (listenerek, `allowedRoutes`) / útvonalszabályok az app namespace-ében                                                                                |
+| `EnvoyProxy` (Envoy Gateway)                              | A proxy telepítési beállításai, pl. a Service NLB annotációi                                                                                                                             |
+| `StorageClass` / `PersistentVolumeClaim`                  | Milyen tárhely jöjjön létre (pl. gp3 EBS) / egy pod tárhely-kérése                                                                                                                       |
+| `pods/log`, `pods/portforward`, `services/proxy`          | **Subresource**-ok: külön RBAC jog kell a pod logjának olvasásához, a port-forwardhoz, és egy Service API serveren át történő eléréséhez (19.3)                                          |
 | `Application` / `ApplicationSet` / `AppProject` (Argo CD) | Egy telepítendő egység (honnan, hova) / Application-ök gyártása egy generátorból (pl. a repó mappáiból) / mit telepíthet egy Application (forrás, cél namespace-ek, objektumfajták) (20) |
-| Finalizer | Egy objektumon lévő jelző: a törlés addig vár, amíg egy controller elvégzi a takarítást és leveszi; ha a controller már nem fut, az objektum beragad |
+| Finalizer                                                 | Egy objektumon lévő jelző: a törlés addig vár, amíg egy controller elvégzi a takarítást és leveszi; ha a controller már nem fut, az objektum beragad                                     |
 
 ### 15.4 Szótár: CLI
 
-| Parancs | Mire jó |
-| --- | --- |
-| `aws sts get-caller-identity` | Ki vagyok az AWS-ben? |
-| `aws eks update-kubeconfig --name <c>` | A kubeconfig beállítása (exec: `aws eks get-token`) |
-| `aws eks list-access-entries` / `describe-access-entry` | Kik léphetnek be a clusterbe |
-| `aws eks list-associated-access-policies` | Mit tehet egy access entry |
-| `aws eks list-access-policies` | Milyen access policyk léteznek |
-| `aws eks list-pod-identity-associations` | Melyik ServiceAccount melyik role-t kapja |
-| `aws iam simulate-principal-policy` | Szabad-e egy role-nak egy művelet (szimuláció) |
-| `kubectl auth whoami` | Ki vagyok a Kubernetesben? |
-| `kubectl auth can-i <verb> <resource> [--as=…] [--list]` | Mit tehet egy identitás |
-| `aws eks describe-cluster-versions` | Mely Kubernetes verziók vannak standard supportban |
-| `aws eks describe-addon-versions` / `describe-addon-configuration --query podIdentityConfiguration` | Egy addon verziói / milyen ServiceAccountot használ és milyen policyt ajánl hozzá az AWS |
-| `aws iam list-open-id-connect-providers` | Van-e már (pl. GitHub) OIDC provider az accountban (accountonként egy) |
-| `helm show values / crds <chart> --version <v>` | Egy chart beállítható értékei / CRD sémái (cluster nélkül) |
-| `helm lint` / `helm template` | Egy chart ellenőrzése / a végleges YAML legenerálása cluster nélkül |
-| `terraform console` | Kifejezések, `local` értékek kipróbálása (pl. `keys(local.x)`, `cidrsubnet(...)`) |
-| `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` | Milyen `sub` formát küld a repó a tokenjeiben (immutable subject?) |
-| `aws resourcegroupstaggingapi get-resources --tag-filters Key=…,Values=…` | Minden erőforrás egy taggel, szolgáltatásokon át; **percekig még a törölteket is listázza** |
-| `kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>` | Egy clusteren belüli Service elérése az API serveren át, port-forward nélkül (a `services/proxy` RBAC jogod kell hozzá) |
-| `aws bedrock list-foundation-models` vs. `aws bedrock-runtime converse --model-id <id>` | Mi létezik a régióban / mi hívható ténylegesen ebben az accountban (a kettő eltérhet, 18.4) |
-| `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=<API>` | Ki, mikor, milyen paraméterekkel hívta (pl. milyen tagekkel jött létre egy kötet), akkor is, ha az erőforrás már nincs meg; 5–15 perc késéssel |
+| Parancs                                                                                             | Mire jó                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aws sts get-caller-identity`                                                                       | Ki vagyok az AWS-ben?                                                                                                                          |
+| `aws eks update-kubeconfig --name <c>`                                                              | A kubeconfig beállítása (exec: `aws eks get-token`)                                                                                            |
+| `aws eks list-access-entries` / `describe-access-entry`                                             | Kik léphetnek be a clusterbe                                                                                                                   |
+| `aws eks list-associated-access-policies`                                                           | Mit tehet egy access entry                                                                                                                     |
+| `aws eks list-access-policies`                                                                      | Milyen access policyk léteznek                                                                                                                 |
+| `aws eks list-pod-identity-associations`                                                            | Melyik ServiceAccount melyik role-t kapja                                                                                                      |
+| `aws iam simulate-principal-policy`                                                                 | Szabad-e egy role-nak egy művelet (szimuláció)                                                                                                 |
+| `kubectl auth whoami`                                                                               | Ki vagyok a Kubernetesben?                                                                                                                     |
+| `kubectl auth can-i <verb> <resource> [--as=…] [--list]`                                            | Mit tehet egy identitás                                                                                                                        |
+| `aws eks describe-cluster-versions`                                                                 | Mely Kubernetes verziók vannak standard supportban                                                                                             |
+| `aws eks describe-addon-versions` / `describe-addon-configuration --query podIdentityConfiguration` | Egy addon verziói / milyen ServiceAccountot használ és milyen policyt ajánl hozzá az AWS                                                       |
+| `aws iam list-open-id-connect-providers`                                                            | Van-e már (pl. GitHub) OIDC provider az accountban (accountonként egy)                                                                         |
+| `helm show values / crds <chart> --version <v>`                                                     | Egy chart beállítható értékei / CRD sémái (cluster nélkül)                                                                                     |
+| `helm lint` / `helm template`                                                                       | Egy chart ellenőrzése / a végleges YAML legenerálása cluster nélkül                                                                            |
+| `terraform console`                                                                                 | Kifejezések, `local` értékek kipróbálása (pl. `keys(local.x)`, `cidrsubnet(...)`)                                                              |
+| `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`                                        | Milyen `sub` formát küld a repó a tokenjeiben (immutable subject?)                                                                             |
+| `aws resourcegroupstaggingapi get-resources --tag-filters Key=…,Values=…`                           | Minden erőforrás egy taggel, szolgáltatásokon át; **percekig még a törölteket is listázza**                                                    |
+| `kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>`                      | Egy clusteren belüli Service elérése az API serveren át, port-forward nélkül (a `services/proxy` RBAC jogod kell hozzá)                        |
+| `aws bedrock list-foundation-models` vs. `aws bedrock-runtime converse --model-id <id>`             | Mi létezik a régióban / mi hívható ténylegesen ebben az accountban (a kettő eltérhet, 18.4)                                                    |
+| `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=<API>`      | Ki, mikor, milyen paraméterekkel hívta (pl. milyen tagekkel jött létre egy kötet), akkor is, ha az erőforrás már nincs meg; 5–15 perc késéssel |
 
 ### 15.5 Az egész egy bekezdésben
 
@@ -2069,20 +2069,20 @@ Egy EKS clusterben két világ van: az **AWS**, ahol az **IAM** dönt, és a **K
 
 Egy tanuló, csapat- vagy céges sandbox accountban többen dolgoznak, és az account gyakran egy **AWS Organization** tagja, amit egy másik account kezel. Ha más régióban dolgozol, mint a többiek, a regionális erőforrások (VPC, EKS, EC2) nem keverednek, de **sok minden akkor is közös**:
 
-| Közös | Miért számít | Mit tehetsz |
-| --- | --- | --- |
-| **IAM** (role-ok, policyk, OIDC providerek) | Az IAM **globális**: egy névütközés elhasaló apply; egy rossz trust policy másokra is hat | Minden név a projekt nevével kezdődjön; egy role-t csak a saját projekted kódja kezeljen |
-| **A GitHub OIDC provider** | Accountonként **egy** lehet `token.actions.githubusercontent.com`-ra (10.2) | Ha már létezik, megkeresed (`data`), nem hozod létre; a `destroy` így nem törli másokét |
-| **S3 bucket nevek** | **Minden** account között globálisak | Account ID és régió a névben: `<projekt>-tfstate-<account>-<régió>` |
-| **Kvóták** (pl. 5 Elastic IP régiónként) | Accountonként és régiónként közösek | Egy saját régió a legegyszerűbb; az apply előtt ellenőrizd a szabad mennyiséget |
-| **SCP** (Service Control Policy, 4.3) | A szervezet tilthat actionöket vagy régiókat: ilyenkor egy admin is `AccessDenied`-et kap | Előre: `aws iam simulate-principal-policy` (14.2) a szükséges actionökre. Amit a szimulátor **nem** lát: a szolgáltatások saját, Organization-szintű szabályait (lent, és 18.5) |
-| **A számla** | Egy számla mindenkinek | Tagek (lent); egy account szintű budget mindenkit figyelne, ezért tag alapú költségfigyelés kell |
+| Közös                                       | Miért számít                                                                              | Mit tehetsz                                                                                                                                                                     |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **IAM** (role-ok, policyk, OIDC providerek) | Az IAM **globális**: egy névütközés elhasaló apply; egy rossz trust policy másokra is hat | Minden név a projekt nevével kezdődjön; egy role-t csak a saját projekted kódja kezeljen                                                                                        |
+| **A GitHub OIDC provider**                  | Accountonként **egy** lehet `token.actions.githubusercontent.com`-ra (10.2)               | Ha már létezik, megkeresed (`data`), nem hozod létre; a `destroy` így nem törli másokét                                                                                         |
+| **S3 bucket nevek**                         | **Minden** account között globálisak                                                      | Account ID és régió a névben: `<projekt>-tfstate-<account>-<régió>`                                                                                                             |
+| **Kvóták** (pl. 5 Elastic IP régiónként)    | Accountonként és régiónként közösek                                                       | Egy saját régió a legegyszerűbb; az apply előtt ellenőrizd a szabad mennyiséget                                                                                                 |
+| **SCP** (Service Control Policy, 4.3)       | A szervezet tilthat actionöket vagy régiókat: ilyenkor egy admin is `AccessDenied`-et kap | Előre: `aws iam simulate-principal-policy` (14.2) a szükséges actionökre. Amit a szimulátor **nem** lát: a szolgáltatások saját, Organization-szintű szabályait (lent, és 18.5) |
+| **A számla**                                | Egy számla mindenkinek                                                                    | Tagek (lent); egy account szintű budget mindenkit figyelne, ezért tag alapú költségfigyelés kell                                                                                |
 
 **A tagek itt kapnak igazi szerepet.** Egy közös accountban a „mi az enyém?” kérdésre a név nem elég (két ember választhatja ugyanazt a projektnevet). Ezért két tag kerül mindenre: `Project` (melyik környezet) és `Owner` (kié; egy rövid azonosító, nem e-mail cím, mert a tagek sok helyen látszanak). Ezek **nem jogosultságok**: senkit nem akadályoznak meg semmiben. Arra valók, hogy
 
 - egy lebontás utáni ellenőrzés **csak a te** maradékaidat keresse (`Project` **és** `Owner` szerint), ne listázza mások erőforrásait;
-- a költség később tag szerint szűrhető legyen. Ehhez a tageket a *Billing → Cost allocation tags* oldalon **aktiválni** kell; Organizationben ezt általában csak a **menedzsment account** teheti meg, és csak az aktiválás utáni költségekre érvényes. Addig a legjobb közelítés a **régióra** szűrés, ha a régiót csak te használod.
-  *A projektben kiderült:* egy tag accountban már a tagek listázása is elutasított (`Linked account doesn't have access to cost allocation tags`), pedig a policy szimulátor `allowed`-ot mondott. A régiós szűrés pedig tényleg csak közelítés: a költségfigyelő teszt másnapján egy fillérnyi `AWS Payment Cryptography` tétel jelent meg a „saját” régióban, amit a projekt soha nem használt, vagyis valaki más is dolgozik ott.
+- a költség később tag szerint szűrhető legyen. Ehhez a tageket a _Billing → Cost allocation tags_ oldalon **aktiválni** kell; Organizationben ezt általában csak a **menedzsment account** teheti meg, és csak az aktiválás utáni költségekre érvényes. Addig a legjobb közelítés a **régióra** szűrés, ha a régiót csak te használod.
+  _A projektben kiderült:_ egy tag accountban már a tagek listázása is elutasított (`Linked account doesn't have access to cost allocation tags`), pedig a policy szimulátor `allowed`-ot mondott. A régiós szűrés pedig tényleg csak közelítés: a költségfigyelő teszt másnapján egy fillérnyi `AWS Payment Cryptography` tétel jelent meg a „saját” régióban, amit a projekt soha nem használt, vagyis valaki más is dolgozik ott.
 
 A tagek a controllerek erőforrásaira nem jutnak el maguktól (4.5): ezt is be kell állítani, különben pont a drága, futás közben létrejövő dolgok (node-ok, load balancerek, kötetek) maradnak jelöletlenül.
 
@@ -2109,45 +2109,45 @@ Az eks-platform-template első teljes futása (felépítés, CI, smoke teszt, le
 
 ### 17.1 A CI nem tudta felvenni a role-ját (authentication, AWS)
 
-| | |
-| --- | --- |
-| **Tünet** | `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, 12 próbálkozás után feladja |
-| **Melyik kapu** | Authentication az STS-nél: a token hiteles volt, de a trust policy feltétele nem teljesült |
-| **Ellenőrzés** | a role trust policyja (`aws iam get-role`), a provider audience-e (`aws iam get-open-id-connect-provider`), a repó `sub` formája (`gh api …/oidc/customization/sub`) |
-| **Ok** | A repón be volt kapcsolva az **immutable subject** (10.2): a token `sub`-ja `repo:<owner>@<id>/<repo>@<id>:pull_request` volt, a trust policy a csak név alapú formát várta |
-| **Javítás** | a trust policy azt a prefixet kapja, amit a GitHub ténylegesen küld (`github_oidc_subject_prefix`), és egy ellenőrzés az apply előtt összeveti a kettőt |
+|                 |                                                                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tünet**       | `Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity`, 12 próbálkozás után feladja                                                     |
+| **Melyik kapu** | Authentication az STS-nél: a token hiteles volt, de a trust policy feltétele nem teljesült                                                                                  |
+| **Ellenőrzés**  | a role trust policyja (`aws iam get-role`), a provider audience-e (`aws iam get-open-id-connect-provider`), a repó `sub` formája (`gh api …/oidc/customization/sub`)        |
+| **Ok**          | A repón be volt kapcsolva az **immutable subject** (10.2): a token `sub`-ja `repo:<owner>@<id>/<repo>@<id>:pull_request` volt, a trust policy a csak név alapú formát várta |
+| **Javítás**     | a trust policy azt a prefixet kapja, amit a GitHub ténylegesen küld (`github_oidc_subject_prefix`), és egy ellenőrzés az apply előtt összeveti a kettőt                     |
 
 **Tanulság:** egy feltétel értékét, amit **a túloldal** határoz meg (itt a GitHub tokenjének formája), a forrásból ellenőrizd, ne feltételezd. A hibaüzenet ilyenkor nem mondja meg, melyik feltétel nem teljesült: a trust policyt és a tényleges tokent kell egymás mellé tenni.
 
 ### 17.2 Egy PVC `Pending` maradt (nem jogosultsági hiba, de annak látszhatott)
 
-| | |
-| --- | --- |
-| **Tünet** | a smoke teszt tárolási próbája időtúllépéssel elbukott; `kubectl describe pvc`: `no persistent volumes available for this claim and no storage class is set` |
-| **Az első gyanú** | az EBS CSI driver role-ja (14.1: „PVC `Pending` → nincs role”) |
-| **Ok** | nem volt **default** StorageClass: a tervben szerepelt, a fájl létezett, de üresen; az újabb EKS a `gp2`-t már nem jelöli defaultnak (9.6) |
-| **Javítás** | a `gp3` StorageClass a default annotációval, az `ebs.csi.aws.com` provisionerrel |
+|                   |                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Tünet**         | a smoke teszt tárolási próbája időtúllépéssel elbukott; `kubectl describe pvc`: `no persistent volumes available for this claim and no storage class is set` |
+| **Az első gyanú** | az EBS CSI driver role-ja (14.1: „PVC `Pending` → nincs role”)                                                                                               |
+| **Ok**            | nem volt **default** StorageClass: a tervben szerepelt, a fájl létezett, de üresen; az újabb EKS a `gp2`-t már nem jelöli defaultnak (9.6)                   |
+| **Javítás**       | a `gp3` StorageClass a default annotációval, az `ebs.csi.aws.com` provisionerrel                                                                             |
 
 **Tanulság:** ugyanaz a tünet (PVC `Pending`) több okra is utalhat. Az esemény szövege (`no storage class is set`) eldönti: jogosultsági hiba esetén a PVC-hez tartozó StorageClass megvan, és az `ebs-csi-controller` logjában `AccessDenied` látszik. A dokumentáció és a valóság el is térhet: csak egy futás bizonyítja, hogy a kód azt csinálja, amit leírtunk.
 
 ### 17.3 A VPC törlése a load balancer security groupjaira várt (sorrend a lebontásban)
 
-| | |
-| --- | --- |
-| **Tünet** | a `destroy` a VPC-nél ~12 percig „Still destroying” |
-| **Ellenőrzés** | `aws ec2 describe-security-groups --filters Name=vpc-id,Values=<vpc>`: két `k8s-…` security group maradt, mindkettő az LB controlleré (`elbv2.k8s.aws/cluster` taggel) |
-| **Ok** | az LB controller az NLB után, **kicsit később** törli a security groupjait (amikor az NLB hálózati interfészei felszabadulnak). A lebontás közben magát a controllert is törölte, mielőtt ez megtörtént volna |
-| **Javítás** | a lebontás a Gatewayt a controller **működése közben** törli, és megvárja, hogy a load balancer **és** a security groupok eltűnjenek; ami mégis marad, azt a tag alapján (csak a saját clusterét) törli |
+|                |                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tünet**      | a `destroy` a VPC-nél ~12 percig „Still destroying”                                                                                                                                                           |
+| **Ellenőrzés** | `aws ec2 describe-security-groups --filters Name=vpc-id,Values=<vpc>`: két `k8s-…` security group maradt, mindkettő az LB controlleré (`elbv2.k8s.aws/cluster` taggel)                                        |
+| **Ok**         | az LB controller az NLB után, **kicsit később** törli a security groupjait (amikor az NLB hálózati interfészei felszabadulnak). A lebontás közben magát a controllert is törölte, mielőtt ez megtörtént volna |
+| **Javítás**    | a lebontás a Gatewayt a controller **működése közben** törli, és megvárja, hogy a load balancer **és** a security groupok eltűnjenek; ami mégis marad, azt a tag alapján (csak a saját clusterét) törli       |
 
 **Tanulság:** a 13.5 `depends_on` szabálya („a gateway előbb törlődjön, mint az LB controller”) szükséges, de nem elég. A controller **aszinkron** takarít: nem a parancs lefutására kell várni, hanem az **eredményre** (eltűnt-e minden, amit létrehozott). Ugyanez a minta, mint a Karpenter node-jainál (13.4).
 
 ### 17.4 A system node-okon nem volt `Project` / `Owner` tag
 
-| | |
-| --- | --- |
-| **Tünet** | a tag szerinti lekérdezés nem listázott EC2 példányt és kötetet |
-| **Ok** | a launch template megkapta a `default_tags`-t, de a node group által **belőle indított** példányok és kötetek csak a `tag_specifications` tartalmát kapják (4.5) |
-| **Javítás** | `tag_specifications` az `instance` és a `volume` típusra; a lebontás utáni ellenőrzés emellett az EKS saját `eks:cluster-name` tagjére is keres |
+|             |                                                                                                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tünet**   | a tag szerinti lekérdezés nem listázott EC2 példányt és kötetet                                                                                                  |
+| **Ok**      | a launch template megkapta a `default_tags`-t, de a node group által **belőle indított** példányok és kötetek csak a `tag_specifications` tartalmát kapják (4.5) |
+| **Javítás** | `tag_specifications` az `instance` és a `volume` típusra; a lebontás utáni ellenőrzés emellett az EKS saját `eks:cluster-name` tagjére is keres                  |
 
 **Tanulság:** a tagek nem jogosultságok, de a **lebontás ellenőrzése** rájuk épül. Ami jelöletlen, az egy közös accountban (16. fejezet) „láthatatlan” marad. A törlést egyébként nem veszélyeztette: azt a Terraform a state alapján végzi, és a node group törlésével a példányok is megszűnnek.
 
@@ -2185,10 +2185,10 @@ flowchart LR
 
 ### 18.1 Két identitás, két role
 
-| Identitás | A trust policy principalja | Mit tehet | Miért külön |
-| --- | --- | --- | --- |
-| **A függvény** (execution role) | `lambda.amazonaws.com` | amit a kódja hív: `ec2:Describe…`, `eks:DescribeCluster`, `ce:GetCostAndUsage`, `bedrock:InvokeModel`, `sns:Publish` a saját topicra, a saját log groupjába írás | ez a „munkás”: a kód futás közben ezzel a role-lal dolgozik |
-| **Az ütemező** | `scheduler.amazonaws.com` (+ `aws:SourceAccount`) | **csak** `lambda:InvokeFunction` erre az egy függvényre | ha az ütemező a függvény role-ját kapná, az ütemező is mindent tehetne, amit a függvény |
+| Identitás                       | A trust policy principalja                        | Mit tehet                                                                                                                                                        | Miért külön                                                                             |
+| ------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **A függvény** (execution role) | `lambda.amazonaws.com`                            | amit a kódja hív: `ec2:Describe…`, `eks:DescribeCluster`, `ce:GetCostAndUsage`, `bedrock:InvokeModel`, `sns:Publish` a saját topicra, a saját log groupjába írás | ez a „munkás”: a kód futás közben ezzel a role-lal dolgozik                             |
+| **Az ütemező**                  | `scheduler.amazonaws.com` (+ `aws:SourceAccount`) | **csak** `lambda:InvokeFunction` erre az egy függvényre                                                                                                          | ha az ütemező a függvény role-ját kapná, az ütemező is mindent tehetne, amit a függvény |
 
 Ez a 12.2 ökölszabálya, AWS szolgáltatásokra: **a role az identitáshoz tartozik**. A sablon (`modules/scheduled-lambda`) minden függvényhez mindkét role-t létrehozza:
 
@@ -2223,19 +2223,19 @@ Egy **service principal** (`scheduler.amazonaws.com`) nem egy konkrét gép vagy
 
 A védelem egy feltétel a trust policyban, ami megmondja, **kinek a nevében** dolgozhat a szolgáltatás:
 
-| Condition kulcs | Jelentése | Mikor |
-| --- | --- | --- |
-| `aws:SourceAccount` | csak akkor, ha a kérés ebből az accountból indul (pl. egy itteni ütemezés) | a legegyszerűbb, a template ezt használja |
-| `aws:SourceArn` | csak akkor, ha egy **konkrét** erőforrás nevében (pl. egy adott ütemezés vagy SNS topic ARN-je) | szigorúbb; ha az erőforrás ARN-je előre ismert |
+| Condition kulcs     | Jelentése                                                                                       | Mikor                                          |
+| ------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `aws:SourceAccount` | csak akkor, ha a kérés ebből az accountból indul (pl. egy itteni ütemezés)                      | a legegyszerűbb, a template ezt használja      |
+| `aws:SourceArn`     | csak akkor, ha egy **konkrét** erőforrás nevében (pl. egy adott ütemezés vagy SNS topic ARN-je) | szigorúbb; ha az erőforrás ARN-je előre ismert |
 
 Az AWS dokumentációja minden olyan szolgáltatásnál ajánlja, ami más accountok nevében is dolgozik (Scheduler, SNS, S3 értesítések, CloudTrail…). **A Lambda execution role** trust policyján a template nem tesz ilyen feltételt: egy függvényhez role-t csak az rendelhet, akinek `iam:PassRole` joga van rá (4.6), és ez egy másik accountból nem lehetséges. A két védelem együtt: **PassRole** (ki adhatja tovább a role-t) és **SourceAccount / SourceArn** (kinek a nevében veheti fel a szolgáltatás).
 
 ### 18.3 Identity-based vagy resource-based: ki engedi az SNS-t és az e-mailt?
 
-| Ki küld | Hova | Mi engedi | Miért így |
-| --- | --- | --- | --- |
-| A Lambda függvény | a saját SNS topic | **identity-based**: `sns:Publish` a függvény role-ján, a topic ARN-jére | ugyanabban az accountban az identity policy elég, topic policy nem kell (4.4) |
-| AWS Budgets, Cost Anomaly Detection | e-mail | **semmilyen role**: a saját e-mail feliratkozójuk (`subscriber_email_addresses`, `subscriber { type = "EMAIL" }`) | ha SNS-be küldenének, a topicnak **resource-based** policy kellene, ami a `budgets.amazonaws.com` / `costalerts.amazonaws.com` szolgáltatásnak engedi a publikálást, és erre is kellene confused deputy feltétel |
+| Ki küld                             | Hova              | Mi engedi                                                                                                         | Miért így                                                                                                                                                                                                        |
+| ----------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A Lambda függvény                   | a saját SNS topic | **identity-based**: `sns:Publish` a függvény role-ján, a topic ARN-jére                                           | ugyanabban az accountban az identity policy elég, topic policy nem kell (4.4)                                                                                                                                    |
+| AWS Budgets, Cost Anomaly Detection | e-mail            | **semmilyen role**: a saját e-mail feliratkozójuk (`subscriber_email_addresses`, `subscriber { type = "EMAIL" }`) | ha SNS-be küldenének, a topicnak **resource-based** policy kellene, ami a `budgets.amazonaws.com` / `costalerts.amazonaws.com` szolgáltatásnak engedi a publikálást, és erre is kellene confused deputy feltétel |
 
 **A tanulság:** egy szolgáltatás egy másik szolgáltatás **erőforrásába** írhat a saját role-ja nélkül is, de akkor az **erőforrás** policyja dönt (resource-based). Ha van egyszerűbb csatorna (itt a beépített e-mail), az kevesebb jogosultságot és kevesebb hibalehetőséget jelent.
 
@@ -2259,11 +2259,11 @@ Csak az egyik ARN kevés: a profile nélkül a hívás el sem indul, a modell n�
 
 **Három kapu, amiből csak egy az IAM:**
 
-| Kapu | Mit dönt el | Mit láttunk a projektben |
-| --- | --- | --- |
-| **IAM** | szabad-e a role-nak az `InvokeModel` erre az ARN-re | rendben volt |
-| **Elérhetőség az accountban** | a régió modellkatalógusában szereplő modell **ebben az accountban** hívható-e | a legújabb modellek **szerepeltek a listában**, mégis „not available for this account” volt a válasz: egy próbahívás döntött, nem a lista |
-| **Az Anthropic use case űrlap** | kitöltötte-e valaki az accountban (egyszeri, accountonkénti, ingyenes) | egy reggeli CLI próbahívás még működött, a Lambda órákkal később `Model use case details have not been submitted`-et kapott |
+| Kapu                            | Mit dönt el                                                                   | Mit láttunk a projektben                                                                                                                  |
+| ------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| **IAM**                         | szabad-e a role-nak az `InvokeModel` erre az ARN-re                           | rendben volt                                                                                                                              |
+| **Elérhetőség az accountban**   | a régió modellkatalógusában szereplő modell **ebben az accountban** hívható-e | a legújabb modellek **szerepeltek a listában**, mégis „not available for this account” volt a válasz: egy próbahívás döntött, nem a lista |
+| **Az Anthropic use case űrlap** | kitöltötte-e valaki az accountban (egyszeri, accountonkénti, ingyenes)        | egy reggeli CLI próbahívás még működött, a Lambda órákkal később `Model use case details have not been submitted`-et kapott               |
 
 **A tervezés, ami ezt kibírta:** a számokat a Cost Explorer adja, a modell csak a szöveget. Amikor a modell elérhetetlen volt, a levél a valódi táblázattal és a hibaüzenettel ment ki: egy jogosultsági (vagy elérhetőségi) hiba csak a „kényelmi” részt vitte el, a lényeget nem.
 
@@ -2287,15 +2287,15 @@ Az observability stack (Prometheus, Grafana, Loki, Alloy a `monitoring` namespac
 
 ### 19.1 Ki mit olvas
 
-| Komponens | Kubernetes jog (a chart ClusterRole-ja) | Miért kell |
-| --- | --- | --- |
-| **Prometheus** | podok, Service-ek, endpointok, node-ok listázása és figyelése; a node-ok `/metrics` végpontja | ebből tudja, **kit** kell lekérdezni (service discovery) |
-| **Prometheus operator** | a saját objektumai (`Prometheus`, `ServiceMonitor`, …), StatefulSetek, Secretek, ConfigMapek | a Prometheus podokat ő hozza létre, a konfigurációjukat Secretbe írja |
-| **kube-state-metrics** | szinte minden objektumfajta **listázása**, Secreteké is | a cluster állapotából metrikákat gyárt (hány pod fut, milyen állapotban) |
-| **node-exporter** | semmi a Kubernetes API felé | a node saját adatait olvassa (CPU, memória, diszk), DaemonSetként |
-| **Alloy** | podok listázása, **`pods/log`** olvasása | a podok logjait az API-n át olvassa (19.2) |
-| **Grafana** | a dashboard-sidecarja ConfigMapeket (és Secreteket) olvas, címke alapján | a dashboardokat ConfigMapekből tölti be |
-| **Loki** | nincs | csak fogadja és tárolja a logokat |
+| Komponens               | Kubernetes jog (a chart ClusterRole-ja)                                                       | Miért kell                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **Prometheus**          | podok, Service-ek, endpointok, node-ok listázása és figyelése; a node-ok `/metrics` végpontja | ebből tudja, **kit** kell lekérdezni (service discovery)                 |
+| **Prometheus operator** | a saját objektumai (`Prometheus`, `ServiceMonitor`, …), StatefulSetek, Secretek, ConfigMapek  | a Prometheus podokat ő hozza létre, a konfigurációjukat Secretbe írja    |
+| **kube-state-metrics**  | szinte minden objektumfajta **listázása**, Secreteké is                                       | a cluster állapotából metrikákat gyárt (hány pod fut, milyen állapotban) |
+| **node-exporter**       | semmi a Kubernetes API felé                                                                   | a node saját adatait olvassa (CPU, memória, diszk), DaemonSetként        |
+| **Alloy**               | podok listázása, **`pods/log`** olvasása                                                      | a podok logjait az API-n át olvassa (19.2)                               |
+| **Grafana**             | a dashboard-sidecarja ConfigMapeket (és Secreteket) olvas, címke alapján                      | a dashboardokat ConfigMapekből tölti be                                  |
+| **Loki**                | nincs                                                                                         | csak fogadja és tárolja a logokat                                        |
 
 **Széles olvasás, és ez rendben van?** Egy monitoring rendszernek mindent **látnia** kell, de **módosítania** semmit. A kockázat a **Secretek** listázása: a `list` jog a Secretek **tartalmát** is visszaadja, nem csak a nevüket. A kube-state-metrics csak metaadatot exportál belőlük, de ha valaki átveszi a podját, a ServiceAccountjával minden Secretet olvashat. Szigorúbb clusterben a kube-state-metrics `secrets` gyűjtője kikapcsolható (`collectors` lista a chartban). Ellenőrzés az éles clusterben:
 
@@ -2308,10 +2308,10 @@ kubectl auth can-i --list --as=system:serviceaccount:monitoring:alloy | grep -E 
 
 A legtöbb leírás a log gyűjtőt (Promtail, Fluent Bit, Alloy) **hostPath**-szal telepíti: a konténer a node `/var/log/pods` mappáját olvassa. Bottlerocketen ez nem megy: a node-on **SELinux** fut, ami a konténereket egy külön címkével (`container_t`) futtatja, és nem engedi nekik a host fájljait, **akkor sem, ha a konténerben root a felhasználó**.
 
-| Szint | Mi dönt | Példa |
-| --- | --- | --- |
-| AWS | IAM | szabad-e a podnak S3-ba írni |
-| Kubernetes | RBAC (+ admission) | szabad-e a podnak a logokat olvasni az API-n át |
+| Szint                         | Mi dönt                                                 | Példa                                                       |
+| ----------------------------- | ------------------------------------------------------- | ----------------------------------------------------------- |
+| AWS                           | IAM                                                     | szabad-e a podnak S3-ba írni                                |
+| Kubernetes                    | RBAC (+ admission)                                      | szabad-e a podnak a logokat olvasni az API-n át             |
 | **Node (operációs rendszer)** | **SELinux** (mandatory access control) és a Linux jogok | szabad-e a konténer folyamatának a host egy fájlját olvasni |
 
 A megkerülés (privilegizált konténer) pont azt a védelmet kapcsolná ki, amiért a Bottlerocketet választottuk. **A template megoldása:** az Alloy a logokat a **Kubernetes API-n át** olvassa (`loki.source.kubernetes`), ahogy a `kubectl logs` is. Ehhez egy szűk RBAC jog elég (`pods/log` `get`), hostPath nem kell, és a jogosultság ott van, ahol látszik és ellenőrizhető: a ClusterRole-ban. Az ára: több forgalom az API server felé, ami egy kis clusternél nem számít.
@@ -2320,10 +2320,10 @@ A megkerülés (privilegizált konténer) pont azt a védelmet kapcsolná ki, am
 
 A Grafana és a Prometheus nem kap nyilvános címet (nincs HTTPRoute, a Service `ClusterIP`). Két módon érhetők el, és mindkettő **a te Kubernetes jogaidon** megy át:
 
-| Mód | Mire | Milyen RBAC jog kell | Hol használja a template |
-| --- | --- | --- | --- |
-| `kubectl port-forward svc/<svc> 3000:80` | egy böngészőnek (Grafana UI) | `pods/portforward` `create` (a Service mögötti podra) | README, a Grafana és az Argo CD UI |
-| `kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>` | egy-egy HTTP kérés egy scriptből | `services/proxy` `get` | a smoke test 7. és 8. tesztje |
+| Mód                                                                            | Mire                             | Milyen RBAC jog kell                                  | Hol használja a template           |
+| ------------------------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------- | ---------------------------------- |
+| `kubectl port-forward svc/<svc> 3000:80`                                       | egy böngészőnek (Grafana UI)     | `pods/portforward` `create` (a Service mögötti podra) | README, a Grafana és az Argo CD UI |
+| `kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>` | egy-egy HTTP kérés egy scriptből | `services/proxy` `get`                                | a smoke test 7. és 8. tesztje      |
 
 Ezek **subresource**-ok: a `pods` olvasása nem jelenti a `pods/portforward` jogát. Egy `view` jogú auditor lát mindent, de nem tud port-forwardolni, és így a belső UI-kat sem éri el. A nyilvános végpont helyett ez a védelem: **aki eléri a Grafanát, annak már cluster joga van**, és a Grafana saját jelszava csak a második réteg.
 
@@ -2356,10 +2356,10 @@ Ennek két következménye van:
 
 ### 20.2 Két jogosultsági réteg egymás fölött
 
-| Réteg | Ki dönt | Mit enged az Argo CD-nek |
-| --- | --- | --- |
-| **Kubernetes RBAC** | a chart ClusterRole-ja | az application-controller gyakorlatilag **mindent, mindenhol** (bármilyen objektumot telepíthet, módosíthat, törölhet) |
-| **AppProject** (az Argo CD saját rétege) | a platform (Terraform, `charts/gitops-apps`) | egy adott Application **ebből** a forrásból, **ezekbe** a namespace-ekbe, **ezeket** az objektumfajtákat telepítheti |
+| Réteg                                    | Ki dönt                                      | Mit enged az Argo CD-nek                                                                                               |
+| ---------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Kubernetes RBAC**                      | a chart ClusterRole-ja                       | az application-controller gyakorlatilag **mindent, mindenhol** (bármilyen objektumot telepíthet, módosíthat, törölhet) |
+| **AppProject** (az Argo CD saját rétege) | a platform (Terraform, `charts/gitops-apps`) | egy adott Application **ebből** a forrásból, **ezekbe** a namespace-ekbe, **ezeket** az objektumfajtákat telepítheti   |
 
 Az RBAC azt mondja meg, mit **tud** az Argo CD; az AppProject azt, mit **tesz meg** egy alkalmazás kérésére. Az AppProject-et az Argo CD maga érvényesíti, a Kubernetes nem tud róla: ha valaki az Argo CD-t megkerülve, közvetlenül a ServiceAccountjával dolgozna, az AppProject nem védene. Ezért a két réteg együtt ér valamit, és ezért nem kap senki más hozzáférést az `argocd` namespace-hez.
 
@@ -2376,11 +2376,11 @@ spec:
   clusterResourceWhitelist: []   # semmilyen cluster szintű objektum
 ```
 
-| Szabály | Mit véd ki |
-| --- | --- |
-| `sourceRepos`: csak a projekt repója | egy Application nem húzhat be idegen repóból manifesteket |
-| `!` tiltások (a deny mindig nyer) | egy `kube-system` vagy `monitoring` nevű mappa nem írhatja felül a platformot |
-| `clusterResourceWhitelist: []` | nincs `ClusterRole`, `ClusterRoleBinding` (egy `cluster-admin` kötés!), CRD, `Namespace` |
+| Szabály                              | Mit véd ki                                                                               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `sourceRepos`: csak a projekt repója | egy Application nem húzhat be idegen repóból manifesteket                                |
+| `!` tiltások (a deny mindig nyer)    | egy `kube-system` vagy `monitoring` nevű mappa nem írhatja felül a platformot            |
+| `clusterResourceWhitelist: []`       | nincs `ClusterRole`, `ClusterRoleBinding` (egy `cluster-admin` kötés!), CRD, `Namespace` |
 
 **Miért nincs `Namespace` sem:** a namespace tiltólista **csak namespace-be tartozó** objektumokra érvényes. Egy `Namespace` objektum cluster szintű: ha engedélyezett lenne, egy `kube-system` nevű `Namespace` manifest átvehetné a valódi `kube-system`-et, és amikor később kikerül a gitből, a `prune` **törölné**. A namespace-t ezért az Argo CD maga hozza létre (`CreateNamespace`), a mappa nevével, és a címkéjét (`gateway-access: "true"`) is a platform adja, nem a git.
 
@@ -2390,11 +2390,11 @@ spec:
 
 Az elterjedt „app of apps” mintában egy gyökér Application **Application YAML-eket** olvas a gitből. Minden Application YAML-ban van egy `spec.project` mező, és ezt **a YAML írója** választja. A `project: default` értékkel minden korlát megkerülhető: a `default` AppProject-et az Argo CD magától hozza létre, és **bármit bárhová** telepíthet.
 
-| | App of apps | ApplicationSet (a template) |
-| --- | --- | --- |
-| Mi van a gitben | Application YAML-ek | sima manifestek, alkalmazásonként egy mappában |
-| Ki választja a `project`-et | a YAML írója (megkerülhető) | a platform, rögzítve a sablonban |
-| A namespace | a YAML-ban | a mappa neve |
+|                             | App of apps                 | ApplicationSet (a template)                    |
+| --------------------------- | --------------------------- | ---------------------------------------------- |
+| Mi van a gitben             | Application YAML-ek         | sima manifestek, alkalmazásonként egy mappában |
+| Ki választja a `project`-et | a YAML írója (megkerülhető) | a platform, rögzítve a sablonban               |
+| A namespace                 | a YAML-ban                  | a mappa neve                                   |
 
 **Az általános elv:** ha egy jogosultsági döntés (melyik projekt, melyik namespace) a **korlátozott fél kezébe** kerül, az nem korlát. A döntést oda kell tenni, ahova a korlátozott fél nem ír: itt a Terraform által telepített ApplicationSet sablonjába.
 
