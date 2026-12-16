@@ -1,30 +1,61 @@
 # Guides: how the platform works
 
-`docs/notes.md` tells **what was done and why**, in the order it happened. `docs/eks-jogosultsagok.md` is the
-theory (in Hungarian; the `md X.Y` references in code comments point to its chapters). The guides here answer a
-third question: **how does one technology fit together in this repository, and how do I check that it works?**
+Three documents, three questions:
 
-One file per technology. Every guide follows the same structure:
+| Document                    | Answers                                                                                  | Language  |
+| --------------------------- | ---------------------------------------------------------------------------------------- | --------- |
+| `docs/notes.md`             | **what** was decided and **why**, with the alternatives, in the order it happened        | English   |
+| `docs/eks-jogosultsagok.md` | the **theory** of EKS permissions (`md X.Y` in code comments points to it)               | Hungarian |
+| `docs/guides/` (here)       | **how** the pieces of this repository fit together, with the code, and how to check them | English   |
 
-1. **The problem**: what it solves.
-2. **The pieces**: a table of every part and where it lives in this repository.
-3. **The picture**: a diagram.
-4. **The code**: excerpts from our own files, with their paths.
-5. **Step by step**: what happens, in order.
-6. **Check it**: commands and the output to expect.
-7. **When it fails**: common errors and what they mean.
-8. **More**: the matching phase in `docs/notes.md` and chapters in `docs/eks-jogosultsagok.md`.
+## Reading order
+
+```mermaid
+flowchart LR
+    A["infrastructure/<br/>00 → 11"] --> B["ci-cd/<br/>01 → 03"]
+    A --> C["scripts/<br/>01 → 02"]
+    B --> D["questions/<br/>check yourself"]
+    C --> D
+```
+
+Start with `infrastructure/00-big-picture.md`: it shows how the four Terraform roots build on each other, and how to
+read the other guides. The CI/CD and the scripts guides assume you know what they build.
 
 ## The guides
 
-| Guide                    | Covers                                                                                     | Status      |
-| ------------------------ | ------------------------------------------------------------------------------------------ | ----------- |
-| [scripts.md](scripts.md) | `scripts/`: the shared library, setup, build, test, teardown                               | in progress |
-| iam.md                   | trust vs permission policies, GitHub OIDC, the `pod-identity-role` and `node-role` modules | planned     |
-| gateway-api.md           | from the LB Controller to an HTTPRoute: every piece of the traffic path                    | planned     |
-| karpenter.md             | node role, access entry, interruption queue, controller, NodePool, EC2NodeClass            | planned     |
-| github-actions.md        | events, jobs, permissions, OIDC, environments, the three workflows                         | planned     |
-| gitops.md                | Argo CD (phase 7)                                                                          | planned     |
-| cost-guardian.md         | budgets, anomaly detection, the leftover check, the AI summary (phase 8)                   | planned     |
-| observability.md         | Prometheus, Grafana, Alertmanager, Loki (phase 9)                                          | planned     |
-| ai.md                    | LLM access (Bedrock, Anthropic API), MCP, safety rules for AI in infrastructure            | planned     |
+| Folder            | Guide                                                         | Covers                                                                     |
+| ----------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `infrastructure/` | [00-big-picture.md](infrastructure/00-big-picture.md)         | the four roots, the order, what depends on what                            |
+|                   | [01-bootstrap-state.md](infrastructure/01-bootstrap-state.md) | the state bucket, the S3 backend, locking, the local override              |
+|                   | 02-network.md                                                 | VPC, subnets, NAT gateways, the tags controllers look for                  |
+|                   | 03-eks-cluster.md                                             | the cluster, the system node group, the `node-role` module, access entries |
+|                   | 04-addons-pod-identity.md                                     | EKS addons, their order, the `pod-identity-role` module                    |
+|                   | 05-ecr-github-oidc.md                                         | ECR repositories, the three CI roles, trust vs permission                  |
+|                   | 06-lb-controller.md                                           | the official policy, tag conditions, how a load balancer is born           |
+|                   | 07-karpenter.md                                               | node role, interruption queue, six policies, EC2NodeClass and NodePool     |
+|                   | 08-gateway-storage-metrics.md                                 | Envoy Gateway, the gp3 StorageClass, metrics-server                        |
+|                   | 09-observability.md                                           | Prometheus, Grafana, Loki, Alloy                                           |
+|                   | 10-gitops-argocd.md                                           | Argo CD, the AppProject, the ApplicationSet                                |
+|                   | 11-cost-guardian.md                                           | budget, anomaly detection, the leftover check, the AI summary              |
+| `ci-cd/`          | 01-how-to-think.md                                            | how to design CI/CD for infrastructure and for an application              |
+|                   | 02-the-workflows.md                                           | the workflows of this repo and how they work together                      |
+|                   | 03-worked-example.md                                          | from zero: an ECR module and its GitHub Actions workflow                   |
+| `scripts/`        | 01-bash-and-common.md                                         | the bash used in the scripts, every helper of `lib/common.sh`              |
+|                   | 02-the-scripts.md                                             | each script: what it does, in which order, and why                         |
+| `questions/`      | check-questions.md                                            | questions per topic, the answers folded                                    |
+
+A guide without a link is not written yet.
+
+## How every infrastructure guide is built
+
+1. **The problem:** what it solves.
+2. **The pieces:** a table of every part and where it lives.
+3. **The picture:** a diagram.
+4. **The code:** excerpts from our own files, with their paths, each followed by an explanation.
+5. **Permissions in this part:** who is who, what each identity may do, which bridge of md 6 it is.
+6. **Check it:** commands and the output to expect.
+7. **When it fails:** common errors and what they mean.
+8. **More:** the matching part of `docs/notes.md` and the chapters of `docs/eks-jogosultsagok.md`.
+
+The shared modules (`terraform/modules/node-role`, `terraform/modules/pod-identity-role`) are explained in detail
+once (guides 03 and 04); the other guides show how they call them and link back.
