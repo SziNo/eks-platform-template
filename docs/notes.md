@@ -902,7 +902,7 @@ account can, a member account cannot.
 | Log group             | created by Terraform, 14 days                                                                                                                             | created by Lambda: "never expire", survives the destroy                                                          |
 | Runtime               | Python 3.13, arm64, one file, boto3 only                                                                                                                  | dependencies: a build step and a layer for nothing                                                               |
 
-**How the parts work (the details go to `docs/guides/cost-guardian.md`):**
+**How the parts work (the details go to `docs/guides/infrastructure/11-cost-guardian.md`):**
 
 - **Budget `ACTUAL` vs `FORECASTED`:** what was spent so far vs where the month ends at this pace (e.g. limit 20 USD,
   day 3, 6 USD spent: actual 30 %, forecast ~60 USD → the 100 % alert on day 3). The forecast needs ~5 weeks of history.
