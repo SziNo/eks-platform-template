@@ -31,4 +31,16 @@ module "karpenter" {
   resource_tags             = local.resource_tags
 }
 
+# Observability (phase 8): the whole module exists or not, like Karpenter. References: module.observability[0].<output>
+module "observability" {
+  source = "./modules/observability"
+  count  = var.enable_observability ? 1 : 0
+
+  settings = var.observability
+
+  # The stack runs on Karpenter nodes and stores its data on gp3 volumes: both must exist first,
+  # and on destroy the stack goes first (its volumes are deleted while the EBS CSI driver still runs)
+  depends_on = [module.karpenter, kubernetes_storage_class_v1.gp3]
+}
+
 # Also in this root: gateway.tf (Envoy Gateway and the public Gateway), storage.tf (the default gp3 StorageClass)

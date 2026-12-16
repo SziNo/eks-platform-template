@@ -1,0 +1,15 @@
+# Alloy, the log collector. Its configuration is in config/pod-logs.alloy (alloy.tf passes it).
+# Check a key against the chart: helm show values grafana/alloy --version <v> | grep -n <key>
+
+controller:
+  type: daemonset # one pod on EVERY node, the system nodes too (no nodeSelector): their pods log as well
+
+alloy:
+  configMap:
+    create: true
+    # content: config/pod-logs.alloy, from Terraform
+  mounts:
+    varlog: false # no host directory: the logs come through the Kubernetes API
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 512Mi }

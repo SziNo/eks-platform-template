@@ -38,3 +38,18 @@ gateway = {
   name   = "public"
   scheme = "internet-facing" # internet-facing: public NLB (public subnets); internal: only inside the VPC
 }
+
+# ---------- Observability (phase 8) ----------
+# true: Prometheus + Grafana + Alertmanager, Loki and Alloy (namespace monitoring), on Karpenter nodes.
+# Needs enable_karpenter = true. Grafana: kubectl port-forward (see the README), no public endpoint.
+enable_observability = false
+
+# helm search repo prometheus-community/kube-prometheus-stack | grafana/loki | grafana/alloy
+observability = {
+  kube_prometheus_stack_chart_version = "96.2.2"
+  loki_chart_version                  = "7.7.0"
+  alloy_chart_version                 = "1.17.0"
+  retention_days                      = 2  # metrics and logs older than this are deleted
+  prometheus_volume_gi                = 10 # gp3 EBS volume of Prometheus
+  loki_volume_gi                      = 10 # gp3 EBS volume of Loki
+}

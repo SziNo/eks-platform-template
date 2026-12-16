@@ -2662,3 +2662,101 @@ aws logs tail /aws/lambda/<project>-cost-guardian-leftovers --since 1h
 aws scheduler list-schedules --query 'Schedules[].{name:Name,state:State}'
 aws budgets describe-budgets --account-id <account> --query 'Budgets[].{name:BudgetName,spent:CalculatedSpend.ActualSpend.Amount}'
 ```
+
+## Addition to phase 7 and live test 1 (2026-12-16)
+
+**What an hour costs.** Live test 1 (2026-12-14, about 1.3 hours from the first resource to the last) cost about
+0.60 USD in Cost Explorer, two thirds of it the 3 NAT gateways. `apply-all.sh` uses `COST_PER_HOUR_USD="0.5"` for its
+cost warning. Cost Explorer marks the whole current month `Estimated: true` until the month is closed: the numbers of a
+day are final when they stop changing (here: the same after two days), not when the flag turns `false`.
+
+**`cost_scope = "region"` is an approximation.** The day after the cost guardian test, Cost Explorer showed
+`AWS Payment Cryptography` (0.0004 USD) in the project's region, a service the project never used: someone else in
+the shared account. In a member account the region filter counts everyone's costs in that region; only the `Project`
+tag (`cost_scope = "tag"`, own or management account) is exact.
+
+## Phase 8: observability (terraform/platform/modules/observability/)
+
+Metrics and logs of the cluster, optional: `enable_observability` in `terraform/platform/terraform.tfvars` (default in
+the `.example`: `false`). It is part of the `platform` root, so `apply-all.sh` builds it and `teardown.sh` removes it.
+
+```text
+terraform/platform/
+├── main.tf                          module "observability" (count = enable_observability ? 1 : 0)
+├── variables.tf                     enable_observability (needs enable_karpenter) + observability { chart versions,
+│                                    retention_days, prometheus_volume_gi, loki_volume_gi }
+├── outputs.tf                       grafana_admin_password (sensitive), grafana_port_forward
+└── modules/observability/
+    ├── main.tf                      namespace monitoring, a random Grafana password in the Secret grafana-admin
+    ├── prometheus.tf                kube-prometheus-stack: Prometheus, Alertmanager, Grafana, node-exporter,
+    │                                kube-state-metrics, the Prometheus operator
+    ├── loki.tf                      Loki, SingleBinary, logs on a gp3 volume
+    ├── alloy.tf                     Alloy, a DaemonSet: collects the pod logs, sends them to Loki
+    ├── values/*.yaml                the Helm values (what differs from the chart defaults)
+    └── config/pod-logs.alloy        Alloy's pipeline: discover pods -> labels -> read logs -> push to Loki
+```
+
+```text
+  pods' logs ──(Kubernetes API)──► Alloy (on every node) ──► Loki ──┐
+                                                                     ├──► Grafana (port-forward, localhost:3000)
+  kubelets, node-exporter, ──(scrape)──► Prometheus ─────────────────┘
+  kube-state-metrics, ServiceMonitors
+```
+
+### Decisions
+
+| Decision                    | Chosen                                                                                                                                 | Alternatives and why not                                                                                                                                                                   |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Toggle                      | `enable_observability`, default `false`; the validation demands `enable_karpenter = true`                                              | always on: about 10 more pods and two volumes for every test run, even when nobody looks at them                                                                                           |
+| Where it runs               | Karpenter nodes (`nodeSelector: node-role: apps`); the DaemonSets (node-exporter, Alloy) on every node                                 | the system nodes: 2 × t3.medium hold at most 17 pods each, most of them taken by the platform                                                                                              |
+| Metrics                     | kube-prometheus-stack 96.2.2 (Prometheus operator v0.95.2): one chart with Prometheus, Grafana, Alertmanager, the exporters and rules  | Amazon Managed Prometheus + Managed Grafana: costs more, needs IAM and SSO setup; separate charts: more versions to keep in step                                                           |
+| Logs                        | Loki (chart 7.7.0), `SingleBinary`, 1 replica, filesystem on a gp3 PVC                                                                 | `SimpleScalable` (the chart default): 3+ components and an object store (S3) for a test cluster; CloudWatch Logs (Container Insights): costs per GB, and the logs are not in Grafana       |
+| Log collector               | Alloy (chart 1.17.0), DaemonSet, reads the logs through the Kubernetes API (`loki.source.kubernetes`)                                  | Promtail: deprecated (end of life), Alloy replaces it. Reading `/var/log/pods` from the node (hostPath): Bottlerocket's SELinux blocks containers from the host's files without privileges |
+| Log labels                  | `namespace`, `pod`, `container`, `app`: few and low-cardinality                                                                        | every Kubernetes label: Loki indexes labels, too many values make it slow and big                                                                                                          |
+| Grafana access              | `kubectl port-forward` only, Service type `ClusterIP`                                                                                  | an HTTPRoute on the public Gateway: a login page on the internet, it would need TLS, a domain, rate limits                                                                                 |
+| Grafana password            | `random_password` → Secret `grafana-admin` (Terraform), the chart reads it (`admin.existingSecret`); root output `sensitive`           | the chart's default `prom-operator`: a known password; a tfvars value: one more secret to handle                                                                                           |
+| Retention, volume size      | 2 days, 10 Gi each (`observability` object; Prometheus `retentionSize` = 85 % of the volume)                                           | longer: a test cluster lives hours; the size limit keeps a full volume from stopping Prometheus                                                                                            |
+| EKS control plane           | the scheduler, controller manager, etcd, kube-proxy scraping and their alert rules switched off                                        | on: AWS runs the control plane, they cannot be reached; their targets would be "down" and their alerts would always fire                                                                   |
+| Which ServiceMonitors count | all of them (`serviceMonitorSelectorNilUsesHelmValues: false`, also pods and rules)                                                    | only the chart's own: a project's ServiceMonitor would be ignored without a special label                                                                                                  |
+| Teardown                    | `monitoring` in `KEEP_NAMESPACES`; Terraform deletes it in step 5; step 6 waits up to 3 minutes for the volumes (`available,deleting`) | delete it in step 2 with the project namespaces: Terraform's state would still have it, and the Prometheus objects' finalizers could hang if the operator is deleted at the same time      |
+| Smoke test                  | test 7, only if the `monitoring` namespace exists: Prometheus targets up, Loki has `kube-system` logs, Grafana `/api/health`           | a port-forward in the script: a background process to start and stop. Through the API server's service proxy (`kubectl get --raw .../services/<svc>:<port>/proxy/...`) it needs nothing    |
+
+**Later, not in this phase:** ServiceMonitors for Karpenter, the LB controller and Envoy, and a Karpenter dashboard.
+
+### Testing it (locally, without a cluster)
+
+| How                                                                                         | What it proves                                                                 |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `terraform fmt -check -recursive terraform`, `terraform -chdir=terraform/platform validate` | the Terraform code                                                             |
+| `plan -var enable_observability=true -var enable_karpenter=false`                           | the validation stops it ("needs enable_karpenter = true")                      |
+| `helm template` with the values files (each chart)                                          | the values are real keys: node selectors, no control-plane monitors, retention |
+| `bash -n`, `shellcheck -x` on the scripts                                                   | the teardown and smoke test changes                                            |
+
+A real `plan` of the `platform` root needs the cluster (the providers read it): the full test is the next live run.
+
+### Still to verify on the next live run
+
+- all pods of `monitoring` `Running`, on Karpenter nodes (`kubectl -n monitoring get pods -o wide`)
+- smoke test 7: targets up, Loki logs, Grafana healthy; Grafana through the port-forward with the output password
+- teardown: the `monitoring` namespace does not hang (finalizers), the two volumes are gone, no warning in step 6
+
+### Working in the terminal: lessons of phase 8
+
+- After a teardown the remote roots are in local mode (`backend_override.tf`): `terraform -chdir=terraform/<root> init
+-reconfigure` before a local `validate` or `plan` ("Backend type changed from s3 to local").
+- `apt install shellcheck` gives an older version (0.9): it reports `SC2317` where the newer ones use `SC2329`, and a
+  few `info` notes. `snap install shellcheck` gives the current one. The CI does not run shellcheck.
+- A Terraform output of a sensitive value must be `sensitive = true` too, or Terraform stops: "Output refers to
+  sensitive values". It protects against printing secrets by accident.
+
+### Useful commands (observability)
+
+```bash
+kubectl -n monitoring get pods -o wide
+terraform -chdir=terraform/platform output -raw grafana_admin_password
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80        # http://localhost:3000, admin
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090   # Status -> Targets
+kubectl get --raw /api/v1/namespaces/monitoring/services/loki:3100/proxy/loki/api/v1/label/namespace/values
+kubectl -n monitoring logs ds/alloy
+kubectl -n monitoring get pvc
+```

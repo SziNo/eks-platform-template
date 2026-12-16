@@ -25,8 +25,9 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 BOOTSTRAP="$TF_DIR/bootstrap"
-# Platform namespaces: managed by Terraform/Helm, destroyed in step 5. Every other namespace is a project's.
-KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system"
+# monitoring (phase 8): its PVCs are deleted when Terraform deletes the namespace, while the EBS CSI driver
+# still runs; step 6 waits until their volumes are gone.
+KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring"
 TEARDOWN_OVERRIDE="$BOOTSTRAP/zz_teardown_override.tf" # *_override.tf: git-ignored
 
 require_tools terraform aws kubectl jq git
@@ -149,9 +150,16 @@ instances=$(karpenter_instances)
 [ -z "$instances" ] || fail "Karpenter instances are still running (terminate them, then run this again): $instances"
 # Only OUR volumes (the EBS CSI driver puts Project and Owner on them, see the addon settings), so in a
 # shared AWS account nobody else's volumes are listed
-volumes=$(aws ec2 describe-volumes --region "$region" \
-  --filters "Name=tag:Project,Values=$project" "Name=tag:Owner,Values=$owner" "Name=status,Values=available" \
-  --query 'Volumes[].VolumeId' --output text)
+# The EBS CSI driver deletes a volume a few seconds AFTER its PVC is gone (e.g. Prometheus and Loki, when
+# Terraform deleted the monitoring namespace): wait for that, so only real leftovers are reported
+volumes=""
+for _ in $(seq 1 12); do # up to 3 minutes
+  volumes=$(aws ec2 describe-volumes --region "$region" \
+    --filters "Name=tag:Project,Values=$project" "Name=tag:Owner,Values=$owner" "Name=status,Values=available,deleting" \
+    --query 'Volumes[].VolumeId' --output text)
+  [ -z "$volumes" ] && break
+  sleep 15
+done
 [ -z "$volumes" ] || warn "unattached volumes of $project (billed, check and delete them): $volumes"
 info "no load balancers, no Karpenter instances"
 

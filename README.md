@@ -14,6 +14,7 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 - **Least-privilege pod permissions:** EKS Pod Identity for every component that calls AWS
 - **Platform add-ons:** AWS Load Balancer Controller, Karpenter, Gateway API (Envoy Gateway), EBS CSI driver with a
   default gp3 StorageClass, metrics-server
+- **Observability (optional, a toggle):** Prometheus and Grafana for metrics, Loki and Alloy for logs
 - **Keyless CI/CD:** GitHub Actions with OIDC federation (no long-lived AWS keys)
 
 ## Repository structure
@@ -22,7 +23,8 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 terraform/
 ├── bootstrap/     S3 bucket for the Terraform remote state (its own small, local state)
 ├── infra/         VPC, EKS cluster, node groups, IAM, access entries, add-ons, ECR, GitHub OIDC roles
-├── platform/      In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API (Envoy Gateway), gp3 StorageClass
+├── platform/      In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API (Envoy Gateway), gp3 StorageClass,
+│                  optional observability (Prometheus, Grafana, Loki, Alloy)
 ├── account/       Optional cost guardian: budget, anomaly detection, leftover check, AI cost summary (local
 │                  state; set up once, the teardown does not remove it)
 └── modules/       Shared modules used by more than one root: pod-identity-role (AWS permissions for a
@@ -62,7 +64,8 @@ use the root user: create an IAM user with MFA, or use IAM Identity Center (SSO)
 **Cost.** While it runs, the environment is billed by the hour: 3 NAT gateways, the EKS control plane, 2 system
 nodes, a Network Load Balancer, Karpenter nodes when used, a little CloudWatch and S3. Check the
 [AWS Pricing Calculator](https://calculator.aws/) for your region, and always finish with `./scripts/teardown.sh`.
-A short test (build, check, destroy) fits in about an hour.
+A short test (build, check, destroy) fits in about an hour; live test 1 cost about 0.60 USD for 1.3 hours (Cost
+Explorer), two thirds of it the 3 NAT gateways. Observability adds a Karpenter node and two small gp3 volumes.
 
 **Service quotas** (new or small accounts can have lower limits). The defaults are usually enough; check them once:
 
@@ -151,6 +154,9 @@ Every value is explained in the `.example` files. The ones that are different fo
 
 `backend.hcl` is written by `apply-all.sh`: nothing to copy.
 
+Optional parts are switched on in `terraform/platform/terraform.tfvars`: `enable_karpenter`, and
+`enable_observability` (needs Karpenter: the stack runs on Karpenter nodes, the system nodes have no room for it).
+
 ### 4. Repository settings (once per repo)
 
 **Settings are not copied from a template.** The script is idempotent: safe to run again any time.
@@ -178,14 +184,14 @@ From now on `main` accepts changes only through pull requests: commit on a branc
 ./scripts/apply-all.sh
 ```
 
-| Phase          | What happens                                                                                                                                                                           | Time     |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| checks         | tools, the three tfvars, same project, owner and region, your IP, your identity, free Elastic IPs for the NAT gateways, the CI copy of the tfvars; then the cost warning: `y` to go on | seconds  |
-| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                                                                 | ~1 min   |
-| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes                                        | ~20 min  |
-| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                                                         | ~1 min   |
-| platform       | LB controller, Karpenter, Envoy Gateway, gp3: plan → `y` → apply; waits for the components                                                                                             | ~5-8 min |
-| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                                                                 |          |
+| Phase          | What happens                                                                                                                                                                           | Time                               |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| checks         | tools, the three tfvars, same project, owner and region, your IP, your identity, free Elastic IPs for the NAT gateways, the CI copy of the tfvars; then the cost warning: `y` to go on | seconds                            |
+| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                                                                 | ~1 min                             |
+| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes                                        | ~20 min                            |
+| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                                                         | ~1 min                             |
+| platform       | LB controller, Karpenter, Envoy Gateway, gp3, observability if on: plan → `y` → apply; waits for the components                                                                        | ~5-8 min (more with observability) |
+| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                                                                 |                                    |
 
 Read each plan before you type `y`: Enter alone means NO. If something fails, fix it and run the script again:
 what already exists is not created twice.
@@ -230,16 +236,25 @@ git switch main && git pull
 ./scripts/smoke-test.sh             # or: --skip-karpenter (no extra EC2 node)
 ```
 
-| Test                                                                     | Proves                                      |
-| ------------------------------------------------------------------------ | ------------------------------------------- |
-| HTTP 200 through the Gateway                                             | Gateway → Envoy → NLB (LB controller) → pod |
-| a route from a namespace without `gateway-access=true` is refused        | the Gateway's namespace isolation           |
-| a pod writes to a PVC                                                    | gp3 StorageClass, EBS CSI driver            |
-| a pod that only fits on a Karpenter node runs                            | Karpenter launches nodes                    |
-| you are cluster admin; a ServiceAccount without RBAC cannot read secrets | access entries, RBAC                        |
-| `kubectl top nodes` returns values                                       | metrics-server (the HPA's source)           |
+| Test                                                                                          | Proves                                      |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| HTTP 200 through the Gateway                                                                  | Gateway → Envoy → NLB (LB controller) → pod |
+| a route from a namespace without `gateway-access=true` is refused                             | the Gateway's namespace isolation           |
+| a pod writes to a PVC                                                                         | gp3 StorageClass, EBS CSI driver            |
+| a pod that only fits on a Karpenter node runs                                                 | Karpenter launches nodes                    |
+| you are cluster admin; a ServiceAccount without RBAC cannot read secrets                      | access entries, RBAC                        |
+| `kubectl top nodes` returns values                                                            | metrics-server (the HPA's source)           |
+| Prometheus scrapes targets, Loki has logs, Grafana answers (only with `enable_observability`) | the observability stack                     |
 
 Everything runs in temporary namespaces and is deleted at the end. `kubectl` works too: `kubectl get pods -A`.
+
+With `enable_observability = true`, Grafana is reachable only from your machine (no load balancer, no public URL):
+
+```bash
+terraform -chdir=terraform/platform output -raw grafana_admin_password   # the password (user: admin)
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
+# open http://localhost:3000; Loki is already added as a data source (Explore -> Loki)
+```
 
 ### 8. Destroy everything
 
@@ -249,8 +264,9 @@ Everything runs in temporary namespaces and is deleted at the end. `kubectl` wor
 
 Type the project name once, then it runs on its own (~20-25 minutes): GitHub CI off, project namespaces (volumes,
 load balancers), Karpenter nodes, the Gateway (the LB controller deletes its load balancer and security groups),
-`platform`, `infra`, the state bucket. At the end it checks what could still cost money (instances, volumes, NAT
-gateways, Elastic IPs, load balancers). Your local files stay ready for the next run.
+`platform` (with the observability volumes, if on), `infra`, the state bucket. At the end it checks what could still
+cost money (instances, volumes, NAT gateways, Elastic IPs, load balancers). Your local files stay ready for the next
+run.
 
 ### 9. Cost guardian (optional, once)
 
@@ -442,7 +458,7 @@ way it is before changing it.
 - [x] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
 - [ ] **metrics-server:** always on (the HPA and `kubectl top`), tested in the next live run
 - [ ] **Phase 7:** cost guardian: budget, anomaly detection, a leftover check, an AI cost summary (optional, toggles)
-- [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle)
+- [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle); code done, tested in the next live run
 - [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle)
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test

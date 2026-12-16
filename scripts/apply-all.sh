@@ -14,7 +14,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # Approximate cost per hour of the running environment (USD, eu-west-1): 3 NAT gateways, EKS control plane,
 # 2 system nodes, the NLB, Karpenter nodes when used. TODO(after the first live run): fill in from the real
 # bill (Cost Explorer), not from an estimate.
-COST_PER_HOUR_USD=""
+COST_PER_HOUR_USD="0.5"
 
 BOOTSTRAP="$TF_DIR/bootstrap"
 INFRA="$TF_DIR/infra"
