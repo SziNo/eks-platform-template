@@ -4,6 +4,8 @@
 >
 > A végén egy **alap EKS template** jogosultsági terve van Karpenterrel és Gateway API-val, hogy lásd, mi az, ami minden EKS projektben kell, és hova kerülnek az extrák egy saját projektnél.
 >
+> A 18–20. fejezet a template opcionális részeit nézi jogosultsági szemmel: AWS szolgáltatások egymás között (a költségfigyelő Lambda függvények), az observability stack és a GitOps (Argo CD).
+>
 > A szakkifejezések angolul maradnak, ahogy a gyakorlatban is használjuk őket; az első előfordulásuknál zárójelben ott a jelentésük. A Terraform és a Helm chartok verzióit (főleg a Karpenternél és a Gateway API megvalósításoknál) mindig a használt verzió dokumentációjában ellenőrizd.
 
 ## Tartalom
@@ -25,6 +27,9 @@
 15. [Ellenőrző lista és szótár](#15-ellenőrző-lista-és-szótár)
 16. [Megosztott AWS account: mi közös, és hogyan különíted el a sajátodat](#16-megosztott-aws-account-mi-közös-és-hogyan-különíted-el-a-sajátodat)
 17. [Az első éles futás tanulságai jogosultsági szemmel](#17-az-első-éles-futás-tanulságai-jogosultsági-szemmel)
+18. [AWS szolgáltatások egymás között: service role-ok és a confused deputy](#18-aws-szolgáltatások-egymás-között-service-role-ok-és-a-confused-deputy)
+19. [Observability jogosultsági szemmel](#19-observability-jogosultsági-szemmel)
+20. [GitOps: delegált jogosultság](#20-gitops-delegált-jogosultság)
 
 ---
 
@@ -1381,9 +1386,10 @@ Ez a táblázat egy tipikus éles EKS projekt komponenseit mutatja: kinek kell *
 | **External Secrets Operator** | Igen (a chart hozza): Secretek létrehozása | **Igen** | `secretsmanager:GetSecretValue` **csak a projekt titkaira** (ARN prefix vagy tag alapján), + `kms:Decrypt`, ha saját KMS kulcs van |
 | **Fluent Bit / CloudWatch agent** | Igen: podok metaadatainak olvasása | **Igen** | `logs:CreateLogStream`, `logs:PutLogEvents` a projekt log groupjaira (vagy `CloudWatchAgentServerPolicy`) |
 | **Prometheus** (saját) | Igen: podok, node-ok, endpointok listázása | Nem (ha helyben tárol) / Igen (Amazon Managed Prometheus: `aps:RemoteWrite`) | – |
+| **Loki, Alloy, Grafana** (saját) | Alloy: igen (podok listázása, `pods/log` olvasása); Loki: nem; Grafana: a dashboard-sidecarja ConfigMapeket olvas | Nem (ha helyben tárolnak) / Igen (Loki S3-ba írva: a bucketre szűkítve) | a template-ben: 19. fejezet |
 | **metrics-server, CoreDNS, kube-proxy** | Igen (az addon / chart hozza) | Nem | – |
 | **Gateway API megvalósítás** (Envoy Gateway, NGINX Gateway Fabric) | Igen (a chart hozza): Gateway API objektumok, Service-ek | Nem (az NLB-t az LB controller hozza létre a Service-ből) | – |
-| **ArgoCD** (GitOps) | Igen: széles, gyakran cluster admin szintű (ő telepít mindent) | Csak ha privát ECR Helm chartot vagy más AWS erőforrást olvas | – |
+| **Argo CD** (GitOps) | Igen: az application-controller gyakorlatilag cluster admin (ő telepít mindent); azt, hogy **egy alkalmazás** mit telepíthet, az Argo CD saját rétege, az **AppProject** szűkíti | Csak ha privát ECR Helm chartot vagy más AWS erőforrást olvas | a template-ben: 20. fejezet |
 | **Velero** (backup) | Igen | **Igen** | S3 a backup bucketre, EC2 snapshot műveletek |
 
 **A minta:** egy controllernek gyakran **mindkét** jog kell, két külön kapun. Az LB controller az **RBAC**-kal látja, hogy létrejött egy Service vagy Ingress (Kubernetes API), és az **IAM role**-lal hozza létre a load balancert (AWS API). A chart az RBAC-ot magával hozza; az IAM role a te feladatod.
@@ -1495,8 +1501,12 @@ Ez a fejezet egy **alap EKS template** jogosultsági rétegét rakja össze: ami
 | 11 | Gateway API megvalósítás | – | nincs (az NLB-t a 9. hozza létre) | (a chart hozza) | egyszer |
 | 12 | Fejlesztők (a pet projektben) | access entry + `kubernetes_groups` | – | RBAC: HTTPRoute-ok a saját namespace-ükben, Gateway nem (13.6) | csapatonként |
 | 13 | Saját alkalmazások | **Pod Identity**, ha AWS-t hívnak | alkalmazásonként szűk policy | általában nincs | **alkalmazásonként** |
+| 14 | metrics-server | addon | nincs (csak a kubeleteket olvassa) | (az addon hozza) | egyszer |
+| 15 | Observability: Prometheus, kube-state-metrics, Alloy, Grafana | ServiceAccount + RBAC (a chartok hozzák) | nincs (helyben tárolnak, gp3 köteten) | széles **olvasás**; Alloy: `pods/log` (19) | egyszer, ha `enable_observability` |
+| 16 | Argo CD | ServiceAccount + RBAC (a chart hozza) | nincs (nyilvános git repó) | cluster admin közeli; az **AppProject** szűkíti, mit telepíthet egy alkalmazás (20) | egyszer, ha `enable_gitops` |
+| 17 | A költségfigyelő Lambda függvények és ütemezőik | **service role-ok** (`lambda.amazonaws.com`, `scheduler.amazonaws.com`) | olvasás + `sns:Publish` a saját topicra; az ütemező: `lambda:InvokeFunction` **egy** függvényre | – | accountonként, a clustertől függetlenül (18) |
 
-Az 1–11. a **template**: minden projektben ugyanaz. A 12–13. a **projektfüggő** rész.
+Az 1–11. a **template**: minden projektben ugyanaz. A 14–17. a template **opcionális** része (kapcsolók). A 12–13. a **projektfüggő** rész.
 
 ### 13.2 Fájlszerkezet
 
@@ -1525,22 +1535,28 @@ terraform/
 ├── bootstrap/          root: a state bucket (saját, helyi state)
 ├── infra/              root: VPC, EKS, node group, access entryk, addonok, ECR, GitHub OIDC
 │   └── modules/        network, eks (cluster + node role + addonok + Pod Identity), ecr, github-oidc
-└── platform/           root: aws + helm + kubernetes provider
-    ├── modules/
-    │   ├── lb-controller/          IAM policy (hivatalos JSON) + role + association + helm
-    │   └── karpenter/              node role, EC2_LINUX entry, SQS, 6 policy, helm
-    │       └── charts/karpenter-nodes/   EC2NodeClass + NodePool (saját chart)
-    ├── charts/platform-gateway/    EnvoyProxy, GatewayClass, Gateway (saját chart)
-    ├── gateway.tf, storage.tf
-    └── providers.tf               exec: aws eks get-token (7.1)
-apps/  k8s/                        a template-ben üres helyek: a projekt saját kódja és manifestjei
+├── platform/           root: aws + helm + kubernetes provider
+│   ├── modules/
+│   │   ├── lb-controller/          IAM policy (hivatalos JSON) + role + association + helm
+│   │   ├── karpenter/              node role, EC2_LINUX entry, SQS, 6 policy, helm
+│   │   │   └── charts/karpenter-nodes/   EC2NodeClass + NodePool (saját chart)
+│   │   ├── observability/          (opcionális) Prometheus, Grafana, Loki, Alloy: csak RBAC, nincs IAM (19)
+│   │   └── gitops/                 (opcionális) Argo CD + charts/gitops-apps: AppProject, ApplicationSet (20)
+│   ├── charts/platform-gateway/    EnvoyProxy, GatewayClass, Gateway (saját chart)
+│   ├── gateway.tf, storage.tf
+│   └── providers.tf               exec: aws eks get-token (7.1)
+└── account/            root: (opcionális) költségfigyelő: budget, anomália, két Lambda service role-okkal (18);
+                        helyi state, a környezettől független életciklus
+apps/                              a template-ben üres hely: a projekt saját kódja
+k8s/apps/                          alkalmazásonként egy mappa, ezeket telepíti az Argo CD (20)
 ```
 
 | Döntés | Miért |
 | --- | --- |
 | **Három root** (bootstrap, infra, platform) testvérként | A `helm`/`kubernetes` provider csak létező clusterhez tud kapcsolódni (tyúk-tojás); a state bucket nem lehet ugyanannak a rootnak a része, amelyik használja |
 | **Modul ott, ahol egységet zár be** | Egy modul = egy komponens minden része (AWS jog + telepítés); a kicsik (StorageClass, gateway) lapos fájlok |
-| **Modul szintű `count`** a Karpenterre (`count = var.enable_karpenter ? 1 : 0`) | Egy sor kapcsol ki 15+ resource-ot; nem kell minden resource-ra külön `count` és `[0]` |
+| **Modul szintű `count`** a Karpenterre (`count = var.enable_karpenter ? 1 : 0`) | Egy sor kapcsol ki 15+ resource-ot; nem kell minden resource-ra külön `count` és `[0]`. Ugyanígy az observability és a GitOps modul |
+| **A költségfigyelő külön root** (`account/`) | Más az életciklusa: akkor kell, amikor a környezet már nincs (vagy nem kellene, hogy legyen); a lebontás nem viheti magával |
 | **A chart a telepítő kód mellett** | `modules/karpenter/charts/…` (a modul telepíti, így önálló egység), `platform/charts/…` (a root `gateway.tf` telepíti) |
 | Access entryk a **rootban** (`access.tf`) | Ki fér hozzá a clusterhez: projektdöntés, egy pillantással látszódjon (7.6) |
 
@@ -1866,6 +1882,14 @@ A **template-hez** (1–11.) ilyenkor nem kell nyúlni: az új alkalmazások **m
 | A HTTPRoute létrejön, de nem kap forgalmat | A namespace-e nem felel meg a Gateway `allowedRoutes`-ának (pl. hiányzó label) (13.6) | `kubectl describe httproute <név>` → `Accepted`; `kubectl get ns --show-labels` |
 | A Terraform első planje: `no matches for kind "NodePool"` | `kubernetes_manifest` egy CRD-vel, amit ugyanaz az apply telepítene (13.4) | Saját Helm chart `helm_release`-szel (vagy a CRD-t telepítő release előbb, külön applyban) |
 | `helm template`: `invalid map key` egy `{{ … }}` sornál | Egy YAML formázó (pl. Prettier) a `{{ }}`-t `{ { } }`-re írta át | `.prettierignore`: `**/charts/*/templates/`; a templateket a `helm lint` / `helm template` ellenőrzi, nem a szerkesztő |
+| A policy szimulátor `allowed`-ot mond, a valódi hívás mégis `AccessDeniedException` (pl. „Linked account doesn't have access to cost allocation tags”) | Nem IAM tiltás: a **szolgáltatás saját szabálya** (itt: egy Organization tag accountja nem kezelheti a cost allocation tageket); a szimulátor ezt nem látja (18.5) | A hibaüzenet szövege; a szolgáltatás dokumentációja („member account”, „management account”) |
+| Bedrock: „The provided model identifier is invalid” / „not available for this account” egy **listázott** modellre | A modell a régióban létezik, de **ebben az accountban** nem hívható (18.4) | Egy próbahívás a CLI-ből (`aws bedrock-runtime converse …`) a kód előtt; egy EU / US inference profile ID (`eu.…`) |
+| Bedrock: `ResourceNotFoundException: Model use case details have not been submitted` | Az Anthropic modellekhez accountonként egyszer ki kell tölteni egy use case űrlapot; ez nem IAM (18.4) | Bedrock konzol → Model catalog → a modell; kb. 15 perc után él |
+| Egy Lambda `AccessDenied` egy `Describe…` vagy `ce:GetCostAndUsage` hívásnál | A függvény role-jából hiányzik az action, vagy a resource-ra szűkítve van, pedig az API nem támogat resource szintű jogot (`"*"` kell) | `aws iam simulate-principal-policy --policy-source-arn <a függvény role-ja> …`; a Service Authorization Reference „Resource types” oszlopa |
+| Az Alloy (vagy más log gyűjtő) nem fér hozzá a node `/var/log/pods` mappájához, `permission denied`, pedig root | **SELinux** a node-on (Bottlerocket): egy konténer a host fájljait csak privilegizáltan olvashatja (19.2) | `kubectl -n monitoring logs ds/alloy`; megoldás: a logokat a Kubernetes API-n át olvasni (`pods/log` RBAC) |
+| Argo CD: „namespace X is not permitted in project” / „resource … is not permitted in project” | Az **AppProject** tiltja: platform namespace, vagy cluster szintű objektum (pl. `Namespace`) a manifestekben (20.3) | `kubectl -n argocd describe application <app>`; `kubectl -n argocd get appproject project -o yaml` |
+| Argo CD ApplicationSet: `authentication required` | A repó privát, az Argo CD-nek nincs hozzá credentialje (20.5) | `kubectl -n argocd describe applicationset project-apps`; a repó láthatósága |
+| A lebontás után az `argocd` namespace `Terminating`-ben ragad | Applicationök maradtak a `resources-finalizer.argoproj.io` finalizerrel, de az Argo CD, ami levenné, már nem fut (20.6) | `kubectl -n argocd get applications`; a lebontás előbb törölje az ApplicationSetet és az Applicationöket, amíg az Argo CD fut |
 
 ### 14.2 Egy pod AWS identitásának ellenőrzése lépésről lépésre
 
@@ -1943,6 +1967,15 @@ aws eks list-associated-access-policies --cluster-name my-cluster --principal-ar
 - [ ] Ha a Kubernetes API-t hívja: a lehető legszűkebb Role + RoleBinding.
 - [ ] Ha egyiket sem: `automountServiceAccountToken: false`.
 
+**Opcionális rétegek:**
+
+- [ ] AWS szolgáltatásnak szóló role (Lambda, Scheduler): a trust policyban a **szolgáltatás** a principal; ahol a szolgáltatás más accountok nevében is dolgozik, `aws:SourceAccount` (vagy `aws:SourceArn`) feltétellel (18.2).
+- [ ] A „hívó” szolgáltatás role-ja (pl. az ütemezőé) csak azt az egy célt indíthatja (`lambda:InvokeFunction` egy ARN-re).
+- [ ] Bedrock: `bedrock:InvokeModel` az inference profile-ra **és** a mögötte lévő modellre, nem `bedrock:*`; a modell elérhetőségét egy próbahívás bizonyítja, nem a lista (18.4).
+- [ ] Observability: belső elérés (port-forward), nincs nyilvános végpont; generált admin jelszó; a log gyűjtő a Kubernetes API-n át olvas, nem hostPath-szal (19).
+- [ ] GitOps: saját AppProject (forrás repó, tiltott platform namespace-ek, nincs cluster szintű objektum); az alkalmazások projektjét a platform rögzíti, nem a git (20).
+- [ ] A lebontás sorrendje: az Argo CD alkalmazásai előbb, mint a namespace-ek és maga az Argo CD (20.6).
+
 **Emberek és CI:**
 
 - [ ] Csapatonként access entry, a szerepnek megfelelő access policyval és scope-pal; finom jogokhoz `kubernetes_groups` + RBAC.
@@ -1974,6 +2007,12 @@ aws eks list-associated-access-policies --cluster-name my-cluster --principal-ar
 | `helm_release` | Egy Helm chart telepítése; a `chart` lehet repó, OCI cím vagy **helyi mappa** (`${path.module}/charts/…`) |
 | `module "x" { count = … }` | Egy egész modul ki- és bekapcsolása; hivatkozás: `module.x[0].<output>` |
 | `kubernetes_storage_class_v1` | StorageClass (a kubernetes provider 3.x-ben mindig a `_v1`-es neveket használd) |
+| `aws_lambda_function` → `role` | Egy Lambda függvény és az execution role-ja (amit a függvény futás közben felvesz) |
+| `aws_scheduler_schedule` → `target.role_arn` | EventBridge Scheduler ütemezés; a role, amivel az ütemező a célt (pl. a függvényt) elindítja |
+| `aws:SourceAccount`, `aws:SourceArn` (condition kulcsok) | Egy service principal trust policyjában: csak ennek az accountnak / ennek az erőforrásnak a nevében veheti fel a szolgáltatás a role-t (confused deputy védelem, 18.2) |
+| `aws_budgets_budget` → `subscriber_email_addresses` | Budget riasztás közvetlenül e-mailre: nem kell SNS topic és topic policy |
+| `aws_ce_cost_allocation_tag` | Egy tag aktiválása a költségadatokban (csak saját vagy menedzsment accountban, 16. fejezet) |
+| `random_password` | Generált jelszó a Terraformban (a state-be kerül; a kimenet `sensitive`) |
 
 ### 15.3 Szótár: Kubernetes objektumok és fogalmak
 
@@ -1991,6 +2030,9 @@ aws eks list-associated-access-policies --cluster-name my-cluster --principal-ar
 | `GatewayClass` / `Gateway` / `HTTPRoute` | Ki valósítja meg / a belépési pont (listenerek, `allowedRoutes`) / útvonalszabályok az app namespace-ében |
 | `EnvoyProxy` (Envoy Gateway) | A proxy telepítési beállításai, pl. a Service NLB annotációi |
 | `StorageClass` / `PersistentVolumeClaim` | Milyen tárhely jöjjön létre (pl. gp3 EBS) / egy pod tárhely-kérése |
+| `pods/log`, `pods/portforward`, `services/proxy` | **Subresource**-ok: külön RBAC jog kell a pod logjának olvasásához, a port-forwardhoz, és egy Service API serveren át történő eléréséhez (19.3) |
+| `Application` / `ApplicationSet` / `AppProject` (Argo CD) | Egy telepítendő egység (honnan, hova) / Application-ök gyártása egy generátorból (pl. a repó mappáiból) / mit telepíthet egy Application (forrás, cél namespace-ek, objektumfajták) (20) |
+| Finalizer | Egy objektumon lévő jelző: a törlés addig vár, amíg egy controller elvégzi a takarítást és leveszi; ha a controller már nem fut, az objektum beragad |
 
 ### 15.4 Szótár: CLI
 
@@ -2013,6 +2055,8 @@ aws eks list-associated-access-policies --cluster-name my-cluster --principal-ar
 | `terraform console` | Kifejezések, `local` értékek kipróbálása (pl. `keys(local.x)`, `cidrsubnet(...)`) |
 | `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` | Milyen `sub` formát küld a repó a tokenjeiben (immutable subject?) |
 | `aws resourcegroupstaggingapi get-resources --tag-filters Key=…,Values=…` | Minden erőforrás egy taggel, szolgáltatásokon át; **percekig még a törölteket is listázza** |
+| `kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>` | Egy clusteren belüli Service elérése az API serveren át, port-forward nélkül (a `services/proxy` RBAC jogod kell hozzá) |
+| `aws bedrock list-foundation-models` vs. `aws bedrock-runtime converse --model-id <id>` | Mi létezik a régióban / mi hívható ténylegesen ebben az accountban (a kettő eltérhet, 18.4) |
 | `aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=<API>` | Ki, mikor, milyen paraméterekkel hívta (pl. milyen tagekkel jött létre egy kötet), akkor is, ha az erőforrás már nincs meg; 5–15 perc késéssel |
 
 ### 15.5 Az egész egy bekezdésben
@@ -2031,13 +2075,14 @@ Egy tanuló, csapat- vagy céges sandbox accountban többen dolgoznak, és az ac
 | **A GitHub OIDC provider** | Accountonként **egy** lehet `token.actions.githubusercontent.com`-ra (10.2) | Ha már létezik, megkeresed (`data`), nem hozod létre; a `destroy` így nem törli másokét |
 | **S3 bucket nevek** | **Minden** account között globálisak | Account ID és régió a névben: `<projekt>-tfstate-<account>-<régió>` |
 | **Kvóták** (pl. 5 Elastic IP régiónként) | Accountonként és régiónként közösek | Egy saját régió a legegyszerűbb; az apply előtt ellenőrizd a szabad mennyiséget |
-| **SCP** (Service Control Policy, 4.3) | A szervezet tilthat actionöket vagy régiókat: ilyenkor egy admin is `AccessDenied`-et kap | Előre: `aws iam simulate-principal-policy` (14.2) a szükséges actionökre; az SCP-t is figyelembe veszi |
+| **SCP** (Service Control Policy, 4.3) | A szervezet tilthat actionöket vagy régiókat: ilyenkor egy admin is `AccessDenied`-et kap | Előre: `aws iam simulate-principal-policy` (14.2) a szükséges actionökre. Amit a szimulátor **nem** lát: a szolgáltatások saját, Organization-szintű szabályait (lent, és 18.5) |
 | **A számla** | Egy számla mindenkinek | Tagek (lent); egy account szintű budget mindenkit figyelne, ezért tag alapú költségfigyelés kell |
 
 **A tagek itt kapnak igazi szerepet.** Egy közös accountban a „mi az enyém?” kérdésre a név nem elég (két ember választhatja ugyanazt a projektnevet). Ezért két tag kerül mindenre: `Project` (melyik környezet) és `Owner` (kié; egy rövid azonosító, nem e-mail cím, mert a tagek sok helyen látszanak). Ezek **nem jogosultságok**: senkit nem akadályoznak meg semmiben. Arra valók, hogy
 
 - egy lebontás utáni ellenőrzés **csak a te** maradékaidat keresse (`Project` **és** `Owner` szerint), ne listázza mások erőforrásait;
 - a költség később tag szerint szűrhető legyen. Ehhez a tageket a *Billing → Cost allocation tags* oldalon **aktiválni** kell; Organizationben ezt általában csak a **menedzsment account** teheti meg, és csak az aktiválás utáni költségekre érvényes. Addig a legjobb közelítés a **régióra** szűrés, ha a régiót csak te használod.
+  *A projektben kiderült:* egy tag accountban már a tagek listázása is elutasított (`Linked account doesn't have access to cost allocation tags`), pedig a policy szimulátor `allowed`-ot mondott. A régiós szűrés pedig tényleg csak közelítés: a költségfigyelő teszt másnapján egy fillérnyi `AWS Payment Cryptography` tétel jelent meg a „saját” régióban, amit a projekt soha nem használt, vagyis valaki más is dolgozik ott.
 
 A tagek a controllerek erőforrásaira nem jutnak el maguktól (4.5): ezt is be kell állítani, különben pont a drága, futás közben létrejövő dolgok (node-ok, load balancerek, kötetek) maradnak jelöletlenül.
 
@@ -2123,3 +2168,246 @@ aws ec2 describe-instances --region <régió> --filters Name=tag:karpenter.sh/no
 ```
 
 Ugyanez a CloudTrail mutatja meg egy `AccessDenied` hívóját és okát is (14.3): a jogosultsági hibakeresés és az „mi történt valójában” kérdés ugyanazzal az eszközzel válaszolható meg.
+
+---
+
+## 18. AWS szolgáltatások egymás között: service role-ok és a confused deputy
+
+Eddig a „ki” mindig egy ember, egy CI, egy node vagy egy pod volt. Van egy negyedik fajta is: **egy AWS szolgáltatás, ami a te nevedben dolgozik.** Egy Lambda függvény a te role-oddal hívja az EC2-t, egy ütemező a te role-oddal indítja a függvényt. A template költségfigyelője (`terraform/account/`) pont ilyen: egy óránkénti maradék-ellenőrző és egy heti AI költségösszegző Lambda, egy-egy EventBridge Scheduler ütemezéssel.
+
+```mermaid
+flowchart LR
+    SCH["EventBridge Scheduler<br/>(scheduler.amazonaws.com)"] -- "felveszi: ütemező role<br/>lambda:InvokeFunction EGY függvényre" --> FN["Lambda függvény"]
+    FN -- "felveszi: függvény role<br/>Describe…, ce:GetCostAndUsage, bedrock:InvokeModel" --> AWS["AWS API-k"]
+    FN -- "sns:Publish a saját topicra" --> SNS["SNS topic"] --> MAIL["e-mail"]
+    BUD["AWS Budgets / Cost Anomaly Detection"] -- "saját e-mail feliratkozó<br/>(nincs role, nincs topic)" --> MAIL
+```
+
+### 18.1 Két identitás, két role
+
+| Identitás | A trust policy principalja | Mit tehet | Miért külön |
+| --- | --- | --- | --- |
+| **A függvény** (execution role) | `lambda.amazonaws.com` | amit a kódja hív: `ec2:Describe…`, `eks:DescribeCluster`, `ce:GetCostAndUsage`, `bedrock:InvokeModel`, `sns:Publish` a saját topicra, a saját log groupjába írás | ez a „munkás”: a kód futás közben ezzel a role-lal dolgozik |
+| **Az ütemező** | `scheduler.amazonaws.com` (+ `aws:SourceAccount`) | **csak** `lambda:InvokeFunction` erre az egy függvényre | ha az ütemező a függvény role-ját kapná, az ütemező is mindent tehetne, amit a függvény |
+
+Ez a 12.2 ökölszabálya, AWS szolgáltatásokra: **a role az identitáshoz tartozik**. A sablon (`modules/scheduled-lambda`) minden függvényhez mindkét role-t létrehozza:
+
+```hcl
+# Az ütemező role-ja: csak ezt az egy függvényt indíthatja
+data "aws_iam_policy_document" "scheduler_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+    condition {                       # 18.2: csak EBBEN az accountban lévő ütemezések nevében
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "invoke" {
+  statement {
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.this.arn] # ez az egy függvény, semmi más
+  }
+}
+```
+
+### 18.2 A confused deputy („megtévesztett helyettes”)
+
+Egy **service principal** (`scheduler.amazonaws.com`) nem egy konkrét gép vagy program, hanem **maga a szolgáltatás**, ami **minden AWS ügyfélnek** dolgozik. Ha a trust policy csak annyit mond, hogy „a Scheduler szolgáltatás felveheti ezt a role-t”, akkor elvben a Scheduler **bárki** nevében felvehetné, aki valahogy rá tudja venni, hogy a te role-oddal dolgozzon. Ez a klasszikus **confused deputy** helyzet: a „helyettes” (a szolgáltatás) jogosan fér hozzá valamihez, de egy idegen kérésére használja ezt a jogot.
+
+A védelem egy feltétel a trust policyban, ami megmondja, **kinek a nevében** dolgozhat a szolgáltatás:
+
+| Condition kulcs | Jelentése | Mikor |
+| --- | --- | --- |
+| `aws:SourceAccount` | csak akkor, ha a kérés ebből az accountból indul (pl. egy itteni ütemezés) | a legegyszerűbb, a template ezt használja |
+| `aws:SourceArn` | csak akkor, ha egy **konkrét** erőforrás nevében (pl. egy adott ütemezés vagy SNS topic ARN-je) | szigorúbb; ha az erőforrás ARN-je előre ismert |
+
+Az AWS dokumentációja minden olyan szolgáltatásnál ajánlja, ami más accountok nevében is dolgozik (Scheduler, SNS, S3 értesítések, CloudTrail…). **A Lambda execution role** trust policyján a template nem tesz ilyen feltételt: egy függvényhez role-t csak az rendelhet, akinek `iam:PassRole` joga van rá (4.6), és ez egy másik accountból nem lehetséges. A két védelem együtt: **PassRole** (ki adhatja tovább a role-t) és **SourceAccount / SourceArn** (kinek a nevében veheti fel a szolgáltatás).
+
+### 18.3 Identity-based vagy resource-based: ki engedi az SNS-t és az e-mailt?
+
+| Ki küld | Hova | Mi engedi | Miért így |
+| --- | --- | --- | --- |
+| A Lambda függvény | a saját SNS topic | **identity-based**: `sns:Publish` a függvény role-ján, a topic ARN-jére | ugyanabban az accountban az identity policy elég, topic policy nem kell (4.4) |
+| AWS Budgets, Cost Anomaly Detection | e-mail | **semmilyen role**: a saját e-mail feliratkozójuk (`subscriber_email_addresses`, `subscriber { type = "EMAIL" }`) | ha SNS-be küldenének, a topicnak **resource-based** policy kellene, ami a `budgets.amazonaws.com` / `costalerts.amazonaws.com` szolgáltatásnak engedi a publikálást, és erre is kellene confused deputy feltétel |
+
+**A tanulság:** egy szolgáltatás egy másik szolgáltatás **erőforrásába** írhat a saját role-ja nélkül is, de akkor az **erőforrás** policyja dönt (resource-based). Ha van egyszerűbb csatorna (itt a beépített e-mail), az kevesebb jogosultságot és kevesebb hibalehetőséget jelent.
+
+**Resource szintű jog, ahol lehet, `"*"`, ahol nem lehet:** a `Describe…` hívások és a `ce:GetCostAndUsage` nem támogatnak resource szintű szűkítést, ott `"*"` a helyes (csak olvasnak). Az `eks:DescribeCluster` igen: ott a cluster ARN-re szűkít a policy. Hogy egy action mit támogat, a **Service Authorization Reference** („Actions, resources, and condition keys for …”) „Resource types” oszlopa mutatja.
+
+### 18.4 Bedrock: az inference profile és a „listed ≠ callable”
+
+Az AI összegző egy **inference profile**-on át hívja a modellt (`eu.anthropic.claude-haiku-4-5-…`). A profile egy „útválasztó”: a kérést a földrajzi régió (EU) **bármelyik** régiójába küldheti, ahol a modell fut. Ezért a jog **két** ARN-re kell:
+
+```hcl
+statement {
+  actions = ["bedrock:InvokeModel"] # a Converse API is InvokeModel-ként engedélyeződik
+  resources = [
+    "arn:aws:bedrock:<régió>:<account>:inference-profile/eu.anthropic.claude-haiku-4-5-20251001-v1:0", # a profile
+    "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0",                    # a modell, bármelyik régióban
+  ]
+}
+```
+
+Csak az egyik ARN kevés: a profile nélkül a hívás el sem indul, a modell nélkül a profile nem tudja továbbítani. A `bedrock:*` a `"*"`-ra működne, de minden modellt és minden Bedrock műveletet engedne.
+
+**Három kapu, amiből csak egy az IAM:**
+
+| Kapu | Mit dönt el | Mit láttunk a projektben |
+| --- | --- | --- |
+| **IAM** | szabad-e a role-nak az `InvokeModel` erre az ARN-re | rendben volt |
+| **Elérhetőség az accountban** | a régió modellkatalógusában szereplő modell **ebben az accountban** hívható-e | a legújabb modellek **szerepeltek a listában**, mégis „not available for this account” volt a válasz: egy próbahívás döntött, nem a lista |
+| **Az Anthropic use case űrlap** | kitöltötte-e valaki az accountban (egyszeri, accountonkénti, ingyenes) | egy reggeli CLI próbahívás még működött, a Lambda órákkal később `Model use case details have not been submitted`-et kapott |
+
+**A tervezés, ami ezt kibírta:** a számokat a Cost Explorer adja, a modell csak a szöveget. Amikor a modell elérhetetlen volt, a levél a valódi táblázattal és a hibaüzenettel ment ki: egy jogosultsági (vagy elérhetőségi) hiba csak a „kényelmi” részt vitte el, a lényeget nem.
+
+### 18.5 Mit lát a policy szimulátor, és mit nem
+
+Az `aws iam simulate-principal-policy` (14.2) azt mondja meg, hogy **az IAM policyk** (identity, permission boundary, és ahol a szimulátor kiértékeli, az Organization policyk) alapján szabad-e egy action. Amit **nem** lát:
+
+- **a szolgáltatások saját szabályait:** egy Organization tag accountja nem kezelheti a cost allocation tageket (16. fejezet). A szimulátor `allowed`-ot mondott, a valódi hívás `AccessDeniedException`-t adott;
+- **az elérhetőséget és az előfeltételeket:** egy modell hívhatóságát, a use case űrlapot, egy kvótát;
+- **a resource-based policykat** (ha nem adod meg őket külön a szimulátornak), például egy S3 bucket vagy egy KMS kulcs policyját.
+
+**Gyakorlat:** a szimulátor a gyors, olcsó első szűrő; a végső bizonyíték egy **valódi, olvasó hívás** a kód megírása előtt (`aws ce list-cost-allocation-tags`, `aws bedrock-runtime converse …`). Az `AccessDenied` **szövege** megmondja, melyik kapu volt: „is not authorized to perform” → IAM; „Linked account doesn't have access”, „not available for this account”, „use case details” → a szolgáltatás saját kapuja.
+
+---
+
+## 19. Observability jogosultsági szemmel
+
+> **Élesben még nem ellenőrzött:** a 8. fázis kódja a közös éles tesztben fut először. Ami ott kiderül, ide kerül.
+
+Az observability stack (Prometheus, Grafana, Loki, Alloy a `monitoring` namespace-ben) **egyetlen AWS hívást sem** végez: helyben, gp3 köteteken tárol. A jogosultsági kérdések itt mind a **Kubernetes** oldalon vannak, és egy harmadik szinten, **a node operációs rendszerén**.
+
+### 19.1 Ki mit olvas
+
+| Komponens | Kubernetes jog (a chart ClusterRole-ja) | Miért kell |
+| --- | --- | --- |
+| **Prometheus** | podok, Service-ek, endpointok, node-ok listázása és figyelése; a node-ok `/metrics` végpontja | ebből tudja, **kit** kell lekérdezni (service discovery) |
+| **Prometheus operator** | a saját objektumai (`Prometheus`, `ServiceMonitor`, …), StatefulSetek, Secretek, ConfigMapek | a Prometheus podokat ő hozza létre, a konfigurációjukat Secretbe írja |
+| **kube-state-metrics** | szinte minden objektumfajta **listázása**, Secreteké is | a cluster állapotából metrikákat gyárt (hány pod fut, milyen állapotban) |
+| **node-exporter** | semmi a Kubernetes API felé | a node saját adatait olvassa (CPU, memória, diszk), DaemonSetként |
+| **Alloy** | podok listázása, **`pods/log`** olvasása | a podok logjait az API-n át olvassa (19.2) |
+| **Grafana** | a dashboard-sidecarja ConfigMapeket (és Secreteket) olvas, címke alapján | a dashboardokat ConfigMapekből tölti be |
+| **Loki** | nincs | csak fogadja és tárolja a logokat |
+
+**Széles olvasás, és ez rendben van?** Egy monitoring rendszernek mindent **látnia** kell, de **módosítania** semmit. A kockázat a **Secretek** listázása: a `list` jog a Secretek **tartalmát** is visszaadja, nem csak a nevüket. A kube-state-metrics csak metaadatot exportál belőlük, de ha valaki átveszi a podját, a ServiceAccountjával minden Secretet olvashat. Szigorúbb clusterben a kube-state-metrics `secrets` gyűjtője kikapcsolható (`collectors` lista a chartban). Ellenőrzés az éles clusterben:
+
+```bash
+kubectl auth can-i list secrets -A --as=system:serviceaccount:monitoring:kube-prometheus-stack-kube-state-metrics
+kubectl auth can-i --list --as=system:serviceaccount:monitoring:alloy | grep -E 'pods|log'
+```
+
+### 19.2 A harmadik kapu: SELinux a node-on
+
+A legtöbb leírás a log gyűjtőt (Promtail, Fluent Bit, Alloy) **hostPath**-szal telepíti: a konténer a node `/var/log/pods` mappáját olvassa. Bottlerocketen ez nem megy: a node-on **SELinux** fut, ami a konténereket egy külön címkével (`container_t`) futtatja, és nem engedi nekik a host fájljait, **akkor sem, ha a konténerben root a felhasználó**.
+
+| Szint | Mi dönt | Példa |
+| --- | --- | --- |
+| AWS | IAM | szabad-e a podnak S3-ba írni |
+| Kubernetes | RBAC (+ admission) | szabad-e a podnak a logokat olvasni az API-n át |
+| **Node (operációs rendszer)** | **SELinux** (mandatory access control) és a Linux jogok | szabad-e a konténer folyamatának a host egy fájlját olvasni |
+
+A megkerülés (privilegizált konténer) pont azt a védelmet kapcsolná ki, amiért a Bottlerocketet választottuk. **A template megoldása:** az Alloy a logokat a **Kubernetes API-n át** olvassa (`loki.source.kubernetes`), ahogy a `kubectl logs` is. Ehhez egy szűk RBAC jog elég (`pods/log` `get`), hostPath nem kell, és a jogosultság ott van, ahol látszik és ellenőrizhető: a ClusterRole-ban. Az ára: több forgalom az API server felé, ami egy kis clusternél nem számít.
+
+### 19.3 Port-forward és az API server proxy: a te RBAC jogaiddal
+
+A Grafana és a Prometheus nem kap nyilvános címet (nincs HTTPRoute, a Service `ClusterIP`). Két módon érhetők el, és mindkettő **a te Kubernetes jogaidon** megy át:
+
+| Mód | Mire | Milyen RBAC jog kell | Hol használja a template |
+| --- | --- | --- | --- |
+| `kubectl port-forward svc/<svc> 3000:80` | egy böngészőnek (Grafana UI) | `pods/portforward` `create` (a Service mögötti podra) | README, a Grafana és az Argo CD UI |
+| `kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>` | egy-egy HTTP kérés egy scriptből | `services/proxy` `get` | a smoke test 7. és 8. tesztje |
+
+Ezek **subresource**-ok: a `pods` olvasása nem jelenti a `pods/portforward` jogát. Egy `view` jogú auditor lát mindent, de nem tud port-forwardolni, és így a belső UI-kat sem éri el. A nyilvános végpont helyett ez a védelem: **aki eléri a Grafanát, annak már cluster joga van**, és a Grafana saját jelszava csak a második réteg.
+
+**A Grafana admin jelszava:** a chart alapértelmezése (`prom-operator`) minden leírásban benne van, ezért a template a Terraformban generál egyet (`random_password`), Secretbe teszi, és a chart onnan olvassa (`admin.existingSecret`). A jelszó a Terraform state-be is bekerül; ezért `sensitive` az output (különben az apply kiírná), és ezért titkos a state bucket.
+
+---
+
+## 20. GitOps: delegált jogosultság
+
+> **Élesben még nem ellenőrzött:** a 9. fázis kódja a közös éles tesztben fut először. Ami ott kiderül, ide kerül.
+
+### 20.1 Ki telepít, és kinek a jogával?
+
+GitOps nélkül az telepít, akinek **cluster joga** van: te `kubectl`-lel, vagy a CI egy access entryvel (10.2). GitOps-szal **egy program telepít a clusteren belülről**, a saját ServiceAccountjával, és azt, hogy **mit**, a git tartalma dönti el:
+
+```mermaid
+flowchart LR
+    DEV["fejlesztő / CI"] -- "git push<br/>(GitHub jogosultság)" --> GIT["git repó<br/>k8s/apps/"]
+    ARGO["Argo CD<br/>(a clusterben)"] -- "olvassa (pull)" --> GIT
+    ARGO -- "telepít: a SAJÁT ServiceAccountjával<br/>(cluster admin közeli RBAC)" --> K8S["Kubernetes API"]
+    PROJ["AppProject 'project'"] -. "korlátozza, mit telepíthet egy Application" .-> ARGO
+```
+
+Ennek két következménye van:
+
+- **A CI-nak nem kell cluster jog** (pull modell). Az alkalmazás CI-ja csak ECR-be pushol és a gitbe ír (11.3: „nem kell, ha GitOps telepít”). Egy kiszivárgott CI credential nem nyit utat a clusterbe.
+- **A git írási joga lesz a cluster hozzáférés.** Aki a figyelt mappába commitolhat, az telepíthet, az Argo CD jogával. A cluster védelme így részben **a GitHubra kerül át**: branch protection, kötelező review, ki írhat a repóba. Ezért a figyelt branch (`gitops.revision`) mindig egy **védett** branch legyen.
+
+**Ez a delegált jogosultság:** egy széles jogú program (a „helyettes”) a te nevedben dolgozik. Ugyanaz a gondolat, mint a 18.2 confused deputy kérdése: nem elég, hogy a helyettesnek joga van, azt is szabályozni kell, **kinek a kérésére** és **mire** használhatja.
+
+### 20.2 Két jogosultsági réteg egymás fölött
+
+| Réteg | Ki dönt | Mit enged az Argo CD-nek |
+| --- | --- | --- |
+| **Kubernetes RBAC** | a chart ClusterRole-ja | az application-controller gyakorlatilag **mindent, mindenhol** (bármilyen objektumot telepíthet, módosíthat, törölhet) |
+| **AppProject** (az Argo CD saját rétege) | a platform (Terraform, `charts/gitops-apps`) | egy adott Application **ebből** a forrásból, **ezekbe** a namespace-ekbe, **ezeket** az objektumfajtákat telepítheti |
+
+Az RBAC azt mondja meg, mit **tud** az Argo CD; az AppProject azt, mit **tesz meg** egy alkalmazás kérésére. Az AppProject-et az Argo CD maga érvényesíti, a Kubernetes nem tud róla: ha valaki az Argo CD-t megkerülve, közvetlenül a ServiceAccountjával dolgozna, az AppProject nem védene. Ezért a két réteg együtt ér valamit, és ezért nem kap senki más hozzáférést az `argocd` namespace-hez.
+
+### 20.3 A template AppProject-je
+
+```yaml
+spec:
+  sourceRepos: [ "https://github.com/<owner>/<repo>.git" ]   # csak a projekt repója
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: "*" }            # bármelyik namespace…
+    - { server: https://kubernetes.default.svc, namespace: "!kube-system" } # …KIVÉVE a platformé
+    - { server: https://kubernetes.default.svc, namespace: "!argocd" }      # (a lista: apps.tf)
+    # … gateway, envoy-gateway-system, monitoring, default, kube-public, kube-node-lease
+  clusterResourceWhitelist: []   # semmilyen cluster szintű objektum
+```
+
+| Szabály | Mit véd ki |
+| --- | --- |
+| `sourceRepos`: csak a projekt repója | egy Application nem húzhat be idegen repóból manifesteket |
+| `!` tiltások (a deny mindig nyer) | egy `kube-system` vagy `monitoring` nevű mappa nem írhatja felül a platformot |
+| `clusterResourceWhitelist: []` | nincs `ClusterRole`, `ClusterRoleBinding` (egy `cluster-admin` kötés!), CRD, `Namespace` |
+
+**Miért nincs `Namespace` sem:** a namespace tiltólista **csak namespace-be tartozó** objektumokra érvényes. Egy `Namespace` objektum cluster szintű: ha engedélyezett lenne, egy `kube-system` nevű `Namespace` manifest átvehetné a valódi `kube-system`-et, és amikor később kikerül a gitből, a `prune` **törölné**. A namespace-t ezért az Argo CD maga hozza létre (`CreateNamespace`), a mappa nevével, és a címkéjét (`gateway-access: "true"`) is a platform adja, nem a git.
+
+**Egy alkalmazás a saját namespace-ében még mindig sokat tehet:** Role-t és RoleBindinget hozhat létre, akár a beépített `admin` ClusterRole-ra kötve, de **csak a saját namespace-ében**. Ez a namespace határa (5.2), és szándékos: egy alkalmazás a saját területén önálló.
+
+### 20.4 Az „app of apps” kiskapuja, és miért ApplicationSet
+
+Az elterjedt „app of apps” mintában egy gyökér Application **Application YAML-eket** olvas a gitből. Minden Application YAML-ban van egy `spec.project` mező, és ezt **a YAML írója** választja. A `project: default` értékkel minden korlát megkerülhető: a `default` AppProject-et az Argo CD magától hozza létre, és **bármit bárhová** telepíthet.
+
+| | App of apps | ApplicationSet (a template) |
+| --- | --- | --- |
+| Mi van a gitben | Application YAML-ek | sima manifestek, alkalmazásonként egy mappában |
+| Ki választja a `project`-et | a YAML írója (megkerülhető) | a platform, rögzítve a sablonban |
+| A namespace | a YAML-ban | a mappa neve |
+
+**Az általános elv:** ha egy jogosultsági döntés (melyik projekt, melyik namespace) a **korlátozott fél kezébe** kerül, az nem korlát. A döntést oda kell tenni, ahova a korlátozott fél nem ír: itt a Terraform által telepített ApplicationSet sablonjába.
+
+### 20.5 A repó elérése: nyilvános most, privát később
+
+Az Argo CD a gitet **olvassa**. Nyilvános repónál ehhez nem kell credential; a template validációja (`https://`) ezt kényszeríti ki. Privát repónál egy **repository Secret** kellene az `argocd` namespace-ben (deploy key vagy GitHub App), csak olvasási joggal, csak erre az egy repóra. A smoke test 8. tesztje pont ezt nézi: az ApplicationSet `ErrorOccurred` feltétele `True` lesz („authentication required”), ha a repót nem éri el.
+
+### 20.6 Finalizer és a lebontás sorrendje
+
+Minden Application kap egy `resources-finalizer.argoproj.io` finalizert: a törlése addig vár, amíg az Argo CD el nem távolítja mindazt, amit telepített. Ez **jó** (egy kitörölt mappa után nem marad semmi), de egy feltétele van: **az Argo CD-nek futnia kell**. A lebontás ezért:
+
+1. **először** az ApplicationSetet és az Applicationöket törli, és megvárja (az Argo CD még fut, a finalizerek lekerülnek);
+2. csak **utána** a projekt namespace-eket (különben a `selfHeal` újra létrehozná őket);
+3. és csak a végén magát az Argo CD-t (a `platform` destroy).
+
+Ugyanaz a minta, mint a Karpenter node-jainál (13.4) és az LB controller security groupjainál (17.3): **amit egy controller hozott létre, azt akkor kell törölni, amikor az a controller még fut**, és az eredményre kell várni, nem a parancsra.
