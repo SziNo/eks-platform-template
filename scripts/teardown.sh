@@ -257,4 +257,7 @@ if [ -n "$left" ]; then
   info "the tagging API still lists (usually already deleted, checked above):"
   tr '\t' '\n' <<< "$left" | sed 's/^/    /'
 fi
+if cost_guardian_installed; then
+  info "the cost guardian still runs (a few cents a month); done for longer? ./scripts/cost-guardian.sh destroy"
+fi
 log "Teardown done in $(elapsed)"
