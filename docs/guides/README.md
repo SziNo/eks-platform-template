@@ -42,9 +42,7 @@ read the other guides. The CI/CD and the scripts guides assume you know what the
 |                   | [03-worked-example.md](ci-cd/03-worked-example.md)                            | from zero: an ECR module and its GitHub Actions workflow                   |
 | `scripts/`        | [01-bash-and-common.md](scripts/01-bash-and-common.md)                        | the bash used in the scripts, every helper of `lib/common.sh`              |
 |                   | [02-the-scripts.md](scripts/02-the-scripts.md)                                | each script: what it does, in which order, and why                         |
-| `questions/`      | check-questions.md                                                            | questions per topic, the answers folded                                    |
-
-A guide without a link is not written yet.
+| `questions/`      | [check-questions.md](questions/check-questions.md)                            | questions per topic, the answers folded                                    |
 
 ## How every infrastructure guide is built
 
