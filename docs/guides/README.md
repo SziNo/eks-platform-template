@@ -40,8 +40,8 @@ read the other guides. The CI/CD and the scripts guides assume you know what the
 | `ci-cd/`          | [01-how-to-think.md](ci-cd/01-how-to-think.md)                                | how to design CI/CD for infrastructure and for an application              |
 |                   | [02-the-workflows.md](ci-cd/02-the-workflows.md)                              | the workflows of this repo and how they work together                      |
 |                   | [03-worked-example.md](ci-cd/03-worked-example.md)                            | from zero: an ECR module and its GitHub Actions workflow                   |
-| `scripts/`        | 01-bash-and-common.md                                                         | the bash used in the scripts, every helper of `lib/common.sh`              |
-|                   | 02-the-scripts.md                                                             | each script: what it does, in which order, and why                         |
+| `scripts/`        | [01-bash-and-common.md](scripts/01-bash-and-common.md)                        | the bash used in the scripts, every helper of `lib/common.sh`              |
+|                   | [02-the-scripts.md](scripts/02-the-scripts.md)                                | each script: what it does, in which order, and why                         |
 | `questions/`      | check-questions.md                                                            | questions per topic, the answers folded                                    |
 
 A guide without a link is not written yet.
