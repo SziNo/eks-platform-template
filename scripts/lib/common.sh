@@ -53,6 +53,12 @@ tfvar_raw() {
 # tf <root> <args...>: terraform in terraform/<root>, from anywhere
 tf() { terraform -chdir="$TF_DIR/$1" "${@:2}"; }
 
+# cost_guardian_installed: true if the cost guardian's LOCAL state has resources (cost-guardian.sh apply on this
+# machine). It does not ask AWS: installed from another machine, or deleted in the console, it is wrong.
+cost_guardian_installed() {
+  jq -e '(.resources // []) | length > 0' "$TF_DIR/account/terraform.tfstate" > /dev/null 2>&1
+}
+
 # tf_apply <root>: plan to a file, show it, ask, then apply EXACTLY that plan (no auto-approve)
 tf_apply() {
   local root=$1 code

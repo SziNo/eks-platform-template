@@ -2760,3 +2760,17 @@ kubectl get --raw /api/v1/namespaces/monitoring/services/loki:3100/proxy/loki/ap
 kubectl -n monitoring logs ds/alloy
 kubectl -n monitoring get pvc
 ```
+
+## After phase 8: a cost guardian reminder in the lifecycle scripts
+
+`apply-all.sh` warns in its cost block if the cost guardian is not installed ("nothing warns you if you forget the
+teardown"), `teardown.sh` reminds at the end that it still runs and how to remove it. Only messages: neither script
+installs or removes it, the cost guardian has its own life cycle (step 9 of the README).
+
+| Decision           | Chosen                                                                                                                      | Alternatives and why not                                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| How it is detected | `cost_guardian_installed` in `lib/common.sh`: the LOCAL state `terraform/account/terraform.tfstate` has resources (`jq -e`) | ask AWS (the SNS topic, the schedules): depends on which toggles are on, and needs more rights; `terraform state list`: needs `init` |
+| What it does       | `apply-all.sh`: `warn`; `teardown.sh`: `info`                                                                               | stop `apply-all.sh` without it: the guardian is optional, and in some accounts parts of it do not work                               |
+
+**Its limit:** it knows only this machine. Installed from another machine: a false warning; deleted in the console:
+it still says "installed". Hence only a message.

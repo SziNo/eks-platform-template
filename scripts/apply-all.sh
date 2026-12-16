@@ -93,6 +93,11 @@ log "Cost"
 if [ -n "$COST_PER_HOUR_USD" ]; then
   info "about $COST_PER_HOUR_USD USD per hour while it runs"
 fi
+if cost_guardian_installed; then
+  info "cost guardian: installed (it mails you if the environment is left running)"
+else
+  warn "the cost guardian is not installed: nothing warns you if you forget the teardown (./scripts/cost-guardian.sh apply)"
+fi
 warn "this creates billed AWS resources. When you are done: ./scripts/teardown.sh"
 confirm "Build the whole environment now?" || exit 0
 
