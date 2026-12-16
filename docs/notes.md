@@ -2774,3 +2774,89 @@ installs or removes it, the cost guardian has its own life cycle (step 9 of the 
 
 **Its limit:** it knows only this machine. Installed from another machine: a false warning; deleted in the console:
 it still says "installed". Hence only a message.
+
+## Phase 9: GitOps (terraform/platform/modules/gitops/)
+
+Argo CD deploys the PROJECT's applications from git; the platform itself stays in Terraform (decided after live
+test 1). Optional: `enable_gitops` in `terraform/platform/terraform.tfvars` (default in the `.example`: `false`).
+Part of the `platform` root: `apply-all.sh` builds it, `teardown.sh` removes it.
+
+```text
+terraform/platform/
+├── main.tf                          module "gitops" (count = enable_gitops ? 1 : 0)
+├── variables.tf                     enable_gitops (needs enable_karpenter) + gitops { argo_cd_chart_version,
+│                                    repo_url (https://, public), revision, path }
+├── outputs.tf                       argocd_admin_password_command, argocd_port_forward
+└── modules/gitops/
+    ├── main.tf                      namespace argocd, Argo CD (Helm, chart argo/argo-cd)
+    ├── values/argo-cd.yaml          Karpenter nodes, no Dex, no notifications, server.insecure, small requests
+    ├── apps.tf                      the local chart below, with the platform's namespaces as a deny list
+    └── charts/gitops-apps/          AppProject "project" + ApplicationSet "project-apps"
+k8s/apps/                            one folder per application (README.md: the rules)
+```
+
+```text
+  commit to k8s/apps/backend/ ──► GitHub (public repo)
+                                        ▲ reads every few minutes
+            ApplicationSet "project-apps" (git directory generator: one Application per folder)
+                                        │
+            Application "backend" ── project: project (fixed) ──► namespace backend (created by Argo CD,
+                                                                   labeled gateway-access=true)
+```
+
+### Decisions
+
+| Decision                    | Chosen                                                                                                                                       | Alternatives and why not                                                                                                                                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Toggle                      | `enable_gitops`, default `false`; the validation demands `enable_karpenter = true`                                                           | always on: 5 more pods in every test run                                                                                                                                                                                  |
+| What Argo CD manages        | only the project's applications                                                                                                              | "everything GitOps" (the platform too): the platform would be half Terraform, half Argo CD (decided before phase 7)                                                                                                       |
+| Installation                | chart `argo/argo-cd` 10.20.12 (Argo CD v3.6.6): controller, server, repo-server, redis, applicationset controller                            | with Dex (SSO) and notifications: two more pods that a test cluster does not use                                                                                                                                          |
+| Where it runs               | Karpenter nodes (`global.nodeSelector: node-role: apps`)                                                                                     | the system nodes: no room (17 pods per t3.medium)                                                                                                                                                                         |
+| UI access                   | `kubectl port-forward` to the Service (plain HTTP inside the cluster: `server.insecure`)                                                     | an HTTPRoute on the public Gateway: an admin UI on the internet; without `server.insecure`: a self-signed certificate warning on every port-forward                                                                       |
+| Admin password              | Argo CD generates it (`argocd-initial-admin-secret`); the output is the command that reads it                                                | `random_password` in Terraform (like Grafana): it would be in the Terraform state, and Argo CD wants a bcrypt hash                                                                                                        |
+| How apps are defined        | an **ApplicationSet** (git directory generator): one Application per folder of `k8s/apps/`, made by the platform                             | "app of apps" (a root Application reading Application YAMLs from git): every YAML chooses its own `project:`, and `project: default` may deploy anything anywhere, `kube-system` too. A one-line bypass of the AppProject |
+| What an app may do          | AppProject `project`: only from the project's repo, into any namespace EXCEPT the platform's (deny list), no cluster-wide objects at all     | the `default` project: no limits. Allowing `Namespace` objects: a `kube-system` Namespace manifest, later removed from git, would make `prune` delete `kube-system` (the deny list protects only namespaced objects)      |
+| Namespaces                  | Argo CD creates them (`CreateNamespace`), the folder name, labeled `gateway-access: "true"`                                                  | Namespace manifests in git: see above. Without the label: no app could ever be public. The label is only the permission: without an HTTPRoute nothing is public                                                           |
+| Sync                        | automatic, `prune` + `selfHeal`                                                                                                              | manual sync: not really GitOps; without `prune`, an app removed from git keeps running                                                                                                                                    |
+| Repo                        | public, `https://`, no credentials (the validation checks the `https://`)                                                                    | a private repo: a deploy key or a GitHub App in an Argo CD repository Secret: a later step                                                                                                                                |
+| New image versions          | not in the platform: the project's CI writes the image tag (the commit SHA) into the manifests                                               | Argo CD Image Updater: one more component; `latest`: git does not change, Argo CD sees nothing, no rollback                                                                                                               |
+| AppProject + ApplicationSet | a local chart (`charts/gitops-apps`, `ci/test-values.yaml` for the CI)                                                                       | `kubernetes_manifest`: it checks the CRDs at plan time, but they only come with the Argo CD release in the same apply (the same reason as `karpenter-nodes`)                                                              |
+| Teardown                    | step 2 deletes the ApplicationSets and Applications FIRST (and waits), then the project namespaces; `argocd` in `KEEP_NAMESPACES`            | namespaces first: `selfHeal` recreates them, and after step 5 the Applications' finalizer (`resources-finalizer.argoproj.io`) could never be removed: the `argocd` namespace would hang                                   |
+| Smoke test                  | test 8, only if the `argocd` namespace exists: `/healthz` of the server, and the ApplicationSet's `ErrorOccurred = False` (it read the repo) | only the pods: a wrong or private repo URL would not show up                                                                                                                                                              |
+
+**Two lists that must stay the same:** `KEEP_NAMESPACES` in `scripts/teardown.sh` and `platform_namespaces` in
+`terraform/platform/modules/gitops/apps.tf` (+ `argocd`). A new platform namespace goes into both.
+
+**Not in this phase:** a private repo (deploy key), Argo CD Image Updater, notifications, SSO, changing the admin
+password and deleting `argocd-initial-admin-secret` (the Argo CD docs recommend it; a test cluster lives for hours).
+
+### Testing it (locally, without a cluster)
+
+| How                                                                                              | What it proves                                                                     |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `plan -var enable_gitops=true -var enable_karpenter=false`; a `git@` URL and a `/k8s/apps` path  | the three validations stop the plan                                                |
+| `helm template argo-cd argo/argo-cd --version 10.20.12 -f values/argo-cd.yaml`                   | 4 Deployments + 1 StatefulSet, no Dex, `server.insecure`, node selector            |
+| `helm lint` / `helm template` of `charts/gitops-apps` with `ci/test-values.yaml`; without values | the 8 deny entries, `{{ .path.basename }}` left for Argo CD; `repoURL is required` |
+| `terraform validate`, `bash -n`, `shellcheck`                                                    | the Terraform code, the teardown and smoke test changes                            |
+
+**A lesson of the day:** `helm template t ...` names everything after the release `t` (`t-argocd-server`). The real
+names come from the real release name (`argo-cd` → `argo-cd-argocd-server`): check Service names with it.
+
+### Still to verify on the next live run
+
+- all pods of `argocd` `Running`, on Karpenter nodes; smoke test 8 passes (`0 applications` with an empty `k8s/apps/`)
+- one real app: a temporary folder in `k8s/apps/` on the branch Argo CD follows → Application `Synced` + `Healthy`,
+  the namespace has the label, a manual `kubectl scale` is changed back, removing the folder removes the app
+- a folder named like a platform namespace (e.g. `monitoring`) fails to sync (the AppProject's deny)
+- teardown: the applications are deleted in step 2, the `argocd` namespace does not hang
+
+### Useful commands (GitOps)
+
+```bash
+kubectl -n argocd get pods -o wide
+kubectl -n argocd get applicationset project-apps -o jsonpath='{.status.conditions}' | jq
+kubectl -n argocd get applications                     # SYNC STATUS, HEALTH STATUS
+kubectl -n argocd describe application <app>           # why it is OutOfSync or Degraded
+terraform -chdir=terraform/platform output -raw argocd_port_forward
+kubectl -n argocd get appproject project -o yaml       # the deny list, the source repo
+```

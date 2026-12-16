@@ -1,0 +1,9 @@
+variable "settings" {
+  description = "Argo CD chart version, and the repo, branch and folder of the project's Application manifests (the root's var.gitops)."
+  type = object({
+    argo_cd_chart_version = string
+    repo_url              = string
+    revision              = string
+    path                  = string
+  })
+}

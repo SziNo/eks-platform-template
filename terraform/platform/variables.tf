@@ -110,3 +110,34 @@ variable "observability" {
     error_message = "observability: retention_days must be at least 1, the volumes at least 5 GiB."
   }
 }
+
+# ---------- GitOps (phase 9) ----------
+variable "enable_gitops" {
+  description = "true = Argo CD in the argocd namespace, on Karpenter nodes, syncing the project's applications from gitops.repo_url. Needs enable_karpenter = true."
+  type        = bool
+
+  validation {
+    condition     = !var.enable_gitops || var.enable_karpenter
+    error_message = "enable_gitops needs enable_karpenter = true: the system nodes have no room for the Argo CD pods (t3.medium: at most 17 pods per node)."
+  }
+}
+
+variable "gitops" {
+  description = "Argo CD chart version, and the git repo, branch and folder it syncs the project's Application manifests from (used only if enable_gitops = true)."
+  type = object({
+    argo_cd_chart_version = string
+    repo_url              = string
+    revision              = string
+    path                  = string
+  })
+
+  validation {
+    condition     = startswith(var.gitops.repo_url, "https://")
+    error_message = "gitops.repo_url must be an https:// URL of a PUBLIC repo (a private repo needs credentials: not in the template yet)."
+  }
+
+  validation {
+    condition     = !startswith(var.gitops.path, "/") && !endswith(var.gitops.path, "/")
+    error_message = "gitops.path is relative to the repo root, without a leading or trailing slash, e.g. k8s/apps."
+  }
+}

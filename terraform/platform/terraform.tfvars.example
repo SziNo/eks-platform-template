@@ -53,3 +53,16 @@ observability = {
   prometheus_volume_gi                = 10 # gp3 EBS volume of Prometheus
   loki_volume_gi                      = 10 # gp3 EBS volume of Loki
 }
+
+# ---------- GitOps (phase 9) ----------
+# true: Argo CD (namespace argocd), on Karpenter nodes. It deploys the PROJECT's applications from git;
+# the platform itself stays in Terraform. Needs enable_karpenter = true. UI: kubectl port-forward (see the README).
+enable_gitops = false
+
+# helm search repo argo/argo-cd
+gitops = {
+  argo_cd_chart_version = "10.20.12"
+  repo_url              = "https://github.com/my-org/my-repo.git" # YOUR repo, public (https://)
+  revision              = "main"                                  # the branch Argo CD follows
+  path                  = "k8s/apps"                              # one Application manifest per app in here
+}

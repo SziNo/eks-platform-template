@@ -10,6 +10,7 @@
 #   5. access:    you are cluster admin; a ServiceAccount without RBAC can do nothing    (md 7, 12)
 #   6. metrics:   metrics-server answers: kubectl top nodes (what the HPA scales on)      (md 9.6)
 #   7. observability (only if enable_observability): Prometheus scrapes, Loki has logs, Grafana is up
+#   8. GitOps (only if enable_gitops): Argo CD answers, its ApplicationSet reads the repo
 #
 # Usage:  ./scripts/smoke-test.sh                    # all tests
 #         ./scripts/smoke-test.sh --skip-karpenter   # without test 4 (no extra EC2 node)
@@ -44,7 +45,7 @@ fail_test() { results+=("FAIL  $1"); warn "FAIL: $1"; failed=1; }
 
 # Always clean up, also when a test fails or you press Ctrl+C. Deleting the namespace deletes everything
 # in it; the PVC's EBS volume is deleted by the EBS CSI driver (reclaimPolicy: Delete).
-# shellcheck disable=SC2329 # called by the trap below
+# # shellcheck disable=SC2317,SC2329 # called by the trap below (SC2317: the same check in shellcheck before 0.10)
 cleanup() {
   log "Cleanup"
   kubectl delete namespace "$NS" "$NS_DENIED" --ignore-not-found --wait=false > /dev/null || true
@@ -250,6 +251,34 @@ if kubectl get namespace monitoring > /dev/null 2>&1; then
   fi
 else
   info "7. Observability: not installed (enable_observability = false), skipped"
+fi
+
+# ---------- 8. GitOps (only if enable_gitops = true) ----------
+# The ApplicationSet reads gitops.repo_url: no error means Argo CD reaches git and can list the app folders.
+if kubectl get namespace argocd > /dev/null 2>&1; then
+  log "8. GitOps: Argo CD and the ApplicationSet"
+  health=$(kubectl get --raw "/api/v1/namespaces/argocd/services/argo-cd-argocd-server:80/proxy/healthz" 2> /dev/null || true)
+  if [ "$health" = "ok" ]; then
+    pass "Argo CD answers"
+  else
+    fail_test "Argo CD does not answer (kubectl -n argocd get pods)"
+  fi
+
+  appset_error=""
+  for _ in $(seq 1 12); do # the first read of the repo can take a minute: up to 2 minutes
+    appset_error=$(kubectl -n argocd get applicationset project-apps \
+      -o jsonpath='{.status.conditions[?(@.type=="ErrorOccurred")].status}' 2> /dev/null || true)
+    [ -n "$appset_error" ] && break
+    sleep 10
+  done
+  if [ "$appset_error" = "False" ]; then
+    apps=$(kubectl -n argocd get applications --no-headers 2> /dev/null | wc -l || true)
+    pass "the ApplicationSet reads the repo ($apps applications)"
+  else
+    fail_test "ApplicationSet error: ${appset_error:-no status} (kubectl -n argocd describe applicationset project-apps)"
+  fi
+else
+  info "8. GitOps: not installed (enable_gitops = false), skipped"
 fi
 
 # ---------- Result ----------

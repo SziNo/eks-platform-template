@@ -4,7 +4,8 @@
 # The order matters: what a controller created must be deleted while that controller still runs.
 #
 #   1. GitHub CI off (CI_AWS_ENABLED=false, secrets deleted)
-#   2. project namespaces deleted       -> PVCs (EBS CSI deletes the volumes), LoadBalancer Services
+#   2. Argo CD applications deleted     -> (if GitOps is on) Argo CD deletes what it deployed, and cannot recreate it
+#      project namespaces deleted       -> PVCs (EBS CSI deletes the volumes), LoadBalancer Services
 #                                          and routes (the LB controller deletes the load balancers)
 #   3. Karpenter NodePools deleted      -> wait until Karpenter has terminated its EC2 instances (md 13.4)
 #   4. Gateways deleted                 -> Envoy removes its LoadBalancer Service, the LB controller deletes the
@@ -27,7 +28,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 BOOTSTRAP="$TF_DIR/bootstrap"
 # monitoring (phase 8): its PVCs are deleted when Terraform deletes the namespace, while the EBS CSI driver
 # still runs; step 6 waits until their volumes are gone.
-KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring"
+# argocd (phase 9): Terraform deletes it in step 5; its applications are deleted at the start of step 2.
+# The same list (+ argocd) is the AppProject's deny list: terraform/platform/modules/gitops/apps.tf
+KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring argocd"
 TEARDOWN_OVERRIDE="$BOOTSTRAP/zz_teardown_override.tf" # *_override.tf: git-ignored
 
 require_tools terraform aws kubectl jq git
@@ -77,6 +80,14 @@ if [ "$cluster_exists" = true ]; then
 
   # ---------- 2. Project namespaces: while the EBS CSI driver and the LB controller still run ----------
   log "2. Project namespaces (PVCs, load balancers, routes)"
+  # GitOps (phase 9): Argo CD would recreate the namespaces deleted below (selfHeal), so its applications go first.
+  # Deleting the ApplicationSet deletes its Applications; their finalizer makes Argo CD delete what they deployed.
+  # This needs a RUNNING Argo CD: after step 5 nobody could remove the finalizers.
+  if kubectl get crd applicationsets.argoproj.io > /dev/null 2>&1; then
+    info "Argo CD: deleting the ApplicationSets and Applications (and what they deployed)"
+    kubectl delete applicationsets.argoproj.io --all --all-namespaces --timeout=10m
+    kubectl delete applications.argoproj.io --all --all-namespaces --timeout=10m # also any made by hand
+  fi
   for ns in $(kubectl get namespaces -o jsonpath='{.items[*].metadata.name}'); do
     [[ " $KEEP_NAMESPACES " == *" $ns "* ]] && continue
     info "deleting namespace $ns"

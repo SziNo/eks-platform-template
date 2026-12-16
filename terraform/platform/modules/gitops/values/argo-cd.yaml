@@ -1,0 +1,38 @@
+# Argo CD (chart argo/argo-cd): only what differs from the chart defaults.
+# Check after a chart update: helm template t argo/argo-cd --version <v> -f argo-cd.yaml
+
+# Every Argo CD pod on Karpenter nodes (the system nodes have no room)
+global:
+  nodeSelector:
+    node-role: apps
+
+# SSO (Dex): not needed, the built-in admin user is enough behind a port-forward
+dex:
+  enabled: false
+
+# Sync events to Slack / e-mail: later, if a project needs it
+notifications:
+  enabled: false
+
+configs:
+  params:
+    # The UI over plain HTTP INSIDE the cluster: kubectl port-forward reaches it through the API server's TLS.
+    # Without it the server redirects to HTTPS with a self-signed certificate (a browser warning every time).
+    server.insecure: true
+
+# Small requests: a test cluster with a few applications
+controller:
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+server:
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+repoServer:
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+applicationSet:
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+redis:
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }

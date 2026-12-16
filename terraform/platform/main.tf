@@ -43,4 +43,14 @@ module "observability" {
   depends_on = [module.karpenter, kubernetes_storage_class_v1.gp3]
 }
 
+module "gitops" {
+  source = "./modules/gitops"
+  count  = var.enable_gitops ? 1 : 0
+
+  settings = var.gitops
+
+  # Argo CD runs on Karpenter nodes
+  depends_on = [module.karpenter]
+}
+
 # Also in this root: gateway.tf (Envoy Gateway and the public Gateway), storage.tf (the default gp3 StorageClass)

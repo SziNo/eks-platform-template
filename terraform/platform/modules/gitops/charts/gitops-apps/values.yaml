@@ -1,0 +1,7 @@
+# Every value comes from Terraform (modules/gitops/apps.tf). Empty here on purpose: the templates use
+# `required`, so a missing value fails the install with a clear message.
+repoURL: ""
+revision: ""
+path: ""
+# The platform's namespaces: no application may deploy into them
+deniedNamespaces: []
