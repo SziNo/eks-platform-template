@@ -1,0 +1,51 @@
+// Alloy configuration (Alloy's own language, similar to HCL). Every node runs one Alloy pod (DaemonSet);
+// each one collects the logs of the pods on ITS node, through the Kubernetes API, and sends them to Loki.
+
+// 1. The pods of this node. HOSTNAME is the node's name: the chart sets it from spec.nodeName.
+discovery.kubernetes "pods" {
+  role = "pod"
+
+  selectors {
+    role  = "pod"
+    field = "spec.nodeName=" + coalesce(sys.env("HOSTNAME"), constants.hostname)
+  }
+}
+
+// 2. The labels in Loki. Loki indexes ONLY the labels, so: few of them, with few different values.
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+    target_label  = "app"
+  }
+}
+
+// 3. Read the logs through the Kubernetes API, like kubectl logs: no host directory needed
+//    (Bottlerocket's SELinux keeps containers out of the node's /var/log).
+loki.source.kubernetes "pods" {
+  targets    = discovery.relabel.pods.output
+  forward_to = [loki.write.default.receiver]
+}
+
+// 4. Send them to Loki (loki.tf)
+loki.write "default" {
+  endpoint {
+    url = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
+  }
+}

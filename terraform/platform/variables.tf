@@ -82,3 +82,31 @@ variable "gateway" {
     error_message = "gateway.scheme must be internet-facing or internal."
   }
 }
+
+# ---------- Observability (phase 8) ----------
+variable "enable_observability" {
+  description = "true = Prometheus, Grafana and Alertmanager (kube-prometheus-stack), Loki and Alloy in the monitoring namespace, on Karpenter nodes. Needs enable_karpenter = true."
+  type        = bool
+
+  validation {
+    condition     = !var.enable_observability || var.enable_karpenter
+    error_message = "enable_observability needs enable_karpenter = true: the system nodes have no room for about 10 more pods (t3.medium: at most 17 pods per node)."
+  }
+}
+
+variable "observability" {
+  description = "Chart versions, retention and volume sizes of the observability stack (used only if enable_observability = true)."
+  type = object({
+    kube_prometheus_stack_chart_version = string
+    loki_chart_version                  = string
+    alloy_chart_version                 = string
+    retention_days                      = number
+    prometheus_volume_gi                = number
+    loki_volume_gi                      = number
+  })
+
+  validation {
+    condition     = var.observability.retention_days >= 1 && var.observability.prometheus_volume_gi >= 5 && var.observability.loki_volume_gi >= 5
+    error_message = "observability: retention_days must be at least 1, the volumes at least 5 GiB."
+  }
+}

@@ -14,6 +14,10 @@ terraform {
       source  = "hashicorp/kubernetes"
       version = "~> 3.0" # check the latest major on the Terraform Registry
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.0" # the generated Grafana admin password (modules/observability)
+    }
   }
 
   # Partial configuration, like terraform/infra/: the bucket comes from backend.hcl.

@@ -1,0 +1,59 @@
+# Loki in its smallest form: ONE pod (SingleBinary) that stores the logs on its own gp3 volume.
+# Enough for a test environment; the logs are gone with the teardown anyway.
+# The retention and the volume size come from Terraform (loki.tf: set).
+# Check a key against the chart: helm show values grafana/loki --version <v> | grep -n <key>
+
+deploymentMode: SingleBinary
+
+loki:
+  auth_enabled: false # one tenant: no X-Scope-OrgID header needed
+  commonConfig:
+    replication_factor: 1 # one copy: there is only one pod
+  storage:
+    type: filesystem # on the pod's volume, not in S3 (an S3 bucket would need a Pod Identity role)
+  schemaConfig:
+    configs:
+      - from: "2024-04-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  compactor:
+    retention_enabled: true # without it the retention below would not delete anything
+    delete_request_store: filesystem
+  # limits_config.retention_period: from Terraform
+
+singleBinary:
+  replicas: 1
+  nodeSelector:
+    node-role: apps
+  persistence:
+    enabled: true
+    storageClass: gp3
+    # size: from Terraform
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+
+# The parts of the other deployment modes: none
+backend:
+  replicas: 0
+read:
+  replicas: 0
+write:
+  replicas: 0
+
+# Not needed in one pod: the nginx gateway (Grafana talks to Loki directly), the memcached caches (they ask for
+# GiBs of memory), the canary (a self-test that writes logs all the time), the chart's test pod
+gateway:
+  enabled: false
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false

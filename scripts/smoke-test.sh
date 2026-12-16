@@ -9,6 +9,7 @@
 #   4. Karpenter: a pod that may only run on a Karpenter node -> a new EC2 node           (md 13.4)
 #   5. access:    you are cluster admin; a ServiceAccount without RBAC can do nothing    (md 7, 12)
 #   6. metrics:   metrics-server answers: kubectl top nodes (what the HPA scales on)      (md 9.6)
+#   7. observability (only if enable_observability): Prometheus scrapes, Loki has logs, Grafana is up
 #
 # Usage:  ./scripts/smoke-test.sh                    # all tests
 #         ./scripts/smoke-test.sh --skip-karpenter   # without test 4 (no extra EC2 node)
@@ -213,6 +214,42 @@ if [ -n "$top" ]; then
   pass "metrics-server answers ($(wc -l <<< "$top") nodes in kubectl top)"
 else
   fail_test "no node metrics in 2 minutes (kubectl get apiservice v1beta1.metrics.k8s.io; kubectl -n kube-system logs deploy/metrics-server)"
+fi
+
+# ---------- 7. Observability (only if enable_observability = true) ----------
+# kubectl get --raw reaches a service inside the cluster through the API server: no port-forward needed.
+if kubectl get namespace monitoring > /dev/null 2>&1; then
+  log "7. Observability: Prometheus, Loki, Grafana"
+  proxy="/api/v1/namespaces/monitoring/services"
+
+  up=$(kubectl get --raw "$proxy/kube-prometheus-stack-prometheus:9090/proxy/api/v1/targets" 2> /dev/null \
+    | grep -o '"health":"up"' | wc -l || true)
+  if [ "$up" -gt 0 ]; then
+    pass "Prometheus scrapes $up targets"
+  else
+    fail_test "Prometheus has no target up (kubectl -n monitoring get pods)"
+  fi
+
+  logs=""
+  for _ in $(seq 1 12); do # Alloy sends the first logs about a minute after it starts: up to 2 minutes
+    logs=$(kubectl get --raw "$proxy/loki:3100/proxy/loki/api/v1/label/namespace/values" 2> /dev/null || true)
+    grep -q '"kube-system"' <<< "$logs" && break
+    sleep 10
+  done
+  if grep -q '"kube-system"' <<< "$logs"; then
+    pass "Loki has logs (kube-system)"
+  else
+    fail_test "no logs in Loki in 2 minutes (kubectl -n monitoring logs ds/alloy)"
+  fi
+
+  health=$(kubectl get --raw "$proxy/kube-prometheus-stack-grafana:80/proxy/api/health" 2> /dev/null || true)
+  if grep -q '"database": *"ok"' <<< "$health"; then
+    pass "Grafana is up"
+  else
+    fail_test "Grafana does not answer (kubectl -n monitoring get pods)"
+  fi
+else
+  info "7. Observability: not installed (enable_observability = false), skipped"
 fi
 
 # ---------- Result ----------

@@ -1,0 +1,79 @@
+# kube-prometheus-stack on EKS: only what differs from the chart's defaults, and why.
+# The retention and the volume size come from Terraform (prometheus.tf: set).
+# Check a key against the chart: helm show values prometheus-community/kube-prometheus-stack --version <v> | grep -n <key>
+
+# EKS runs the control plane for us: its scheduler, controller manager and etcd cannot be scraped, and
+# kube-proxy listens on 127.0.0.1 only. Without these lines their targets are always "down" and their
+# alerts fire for nothing.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+defaultRules:
+  rules:
+    etcd: false
+    kubeControllerManager: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeProxy: false
+
+# Everything on the Karpenter nodes (node-role=apps): the system nodes are full
+prometheusOperator:
+  nodeSelector:
+    node-role: apps
+
+prometheus:
+  prometheusSpec:
+    nodeSelector:
+      node-role: apps
+    # Pick up the ServiceMonitors / PodMonitors / rules of EVERY release (the platform components,
+    # a project's apps), not only the ones labelled for this release
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 200m, memory: 1Gi }
+      limits: { memory: 2Gi }
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: ["ReadWriteOnce"]
+          # resources.requests.storage: from Terraform
+
+alertmanager:
+  alertmanagerSpec:
+    nodeSelector:
+      node-role: apps
+    resources:
+      requests: { cpu: 10m, memory: 64Mi }
+
+grafana:
+  nodeSelector:
+    node-role: apps
+  admin:
+    existingSecret: grafana-admin # main.tf: the generated password
+    userKey: admin-user
+    passwordKey: admin-password
+  persistence:
+    enabled: false # dashboards and data sources come from code: nothing to keep
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      url: http://loki.monitoring.svc.cluster.local:3100 # loki.tf (next step)
+      access: proxy
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+
+kube-state-metrics:
+  nodeSelector:
+    node-role: apps
+
+# node-exporter is a DaemonSet: it must run on EVERY node, the system nodes too, so no nodeSelector
+prometheus-node-exporter:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
