@@ -15,6 +15,8 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 - **Platform add-ons:** AWS Load Balancer Controller, Karpenter, Gateway API (Envoy Gateway), EBS CSI driver with a
   default gp3 StorageClass, metrics-server
 - **Observability (optional, a toggle):** Prometheus and Grafana for metrics, Loki and Alloy for logs
+- **GitOps (optional, a toggle):** Argo CD deploys the project's applications from git (`k8s/apps/`), each in its
+  own namespace, never into the platform's
 - **Keyless CI/CD:** GitHub Actions with OIDC federation (no long-lived AWS keys)
 
 ## Repository structure
@@ -24,13 +26,13 @@ terraform/
 ├── bootstrap/     S3 bucket for the Terraform remote state (its own small, local state)
 ├── infra/         VPC, EKS cluster, node groups, IAM, access entries, add-ons, ECR, GitHub OIDC roles
 ├── platform/      In-cluster add-ons (Helm): LB Controller, Karpenter, Gateway API (Envoy Gateway), gp3 StorageClass,
-│                  optional observability (Prometheus, Grafana, Loki, Alloy)
+│                  optional observability (Prometheus, Grafana, Loki, Alloy) and GitOps (Argo CD)
 ├── account/       Optional cost guardian: budget, anomaly detection, leftover check, AI cost summary (local
 │                  state; set up once, the teardown does not remove it)
 └── modules/       Shared modules used by more than one root: pod-identity-role (AWS permissions for a
                    ServiceAccount), node-role (IAM role of a group of nodes)
 apps/              Empty in the template: your application goes here
-k8s/               Empty in the template: your application's Kubernetes manifests
+k8s/apps/          Your applications' Kubernetes manifests, one folder per app (Argo CD deploys them: see its README)
 .github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
 scripts/           The whole lifecycle: github-setup, apply-all, github-ci-secrets, smoke-test, teardown, cost-guardian
 docs/              Learning notes: the "why" behind the design
@@ -65,7 +67,8 @@ use the root user: create an IAM user with MFA, or use IAM Identity Center (SSO)
 nodes, a Network Load Balancer, Karpenter nodes when used, a little CloudWatch and S3. Check the
 [AWS Pricing Calculator](https://calculator.aws/) for your region, and always finish with `./scripts/teardown.sh`.
 A short test (build, check, destroy) fits in about an hour; live test 1 cost about 0.60 USD for 1.3 hours (Cost
-Explorer), two thirds of it the 3 NAT gateways. Observability adds a Karpenter node and two small gp3 volumes.
+Explorer), two thirds of it the 3 NAT gateways. Observability adds a Karpenter node and two small gp3 volumes;
+GitOps a few small pods on the Karpenter nodes.
 
 **Service quotas** (new or small accounts can have lower limits). The defaults are usually enough; check them once:
 
@@ -154,8 +157,9 @@ Every value is explained in the `.example` files. The ones that are different fo
 
 `backend.hcl` is written by `apply-all.sh`: nothing to copy.
 
-Optional parts are switched on in `terraform/platform/terraform.tfvars`: `enable_karpenter`, and
-`enable_observability` (needs Karpenter: the stack runs on Karpenter nodes, the system nodes have no room for it).
+Optional parts are switched on in `terraform/platform/terraform.tfvars`: `enable_karpenter`, then
+`enable_observability` and `enable_gitops` (both need Karpenter: they run on Karpenter nodes, the system nodes have no
+room for them). With GitOps, `gitops.repo_url` is YOUR repo, public, as an `https://` URL.
 
 ### 4. Repository settings (once per repo)
 
@@ -190,7 +194,7 @@ From now on `main` accepts changes only through pull requests: commit on a branc
 | bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                                                                 | ~1 min                             |
 | infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes                                        | ~20 min                            |
 | GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                                                         | ~1 min                             |
-| platform       | LB controller, Karpenter, Envoy Gateway, gp3, observability if on: plan → `y` → apply; waits for the components                                                                        | ~5-8 min (more with observability) |
+| platform       | LB controller, Karpenter, Envoy Gateway, gp3, observability and Argo CD if on: plan → `y` → apply; waits for the components                                                            | ~5-8 min (more with observability) |
 | summary        | nodes, pods that are not running (should be none), the Gateway address                                                                                                                 |                                    |
 
 Read each plan before you type `y`: Enter alone means NO. If something fails, fix it and run the script again:
@@ -245,6 +249,7 @@ git switch main && git pull
 | you are cluster admin; a ServiceAccount without RBAC cannot read secrets                      | access entries, RBAC                        |
 | `kubectl top nodes` returns values                                                            | metrics-server (the HPA's source)           |
 | Prometheus scrapes targets, Loki has logs, Grafana answers (only with `enable_observability`) | the observability stack                     |
+| Argo CD answers, its ApplicationSet reads your repo (only with `enable_gitops`)               | Argo CD, the repo URL                       |
 
 Everything runs in temporary namespaces and is deleted at the end. `kubectl` works too: `kubectl get pods -A`.
 
@@ -256,17 +261,25 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
 # open http://localhost:3000; Loki is already added as a data source (Explore -> Loki)
 ```
 
+With `enable_gitops = true`, the Argo CD UI the same way (the commands are also Terraform outputs):
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo   # user: admin
+kubectl -n argocd port-forward svc/argo-cd-argocd-server 8080:80
+# open http://localhost:8080; every folder of k8s/apps/ is an application here
+```
+
 ### 8. Destroy everything
 
 ```bash
 ./scripts/teardown.sh
 ```
 
-Type the project name once, then it runs on its own (~20-25 minutes): GitHub CI off, project namespaces (volumes,
-load balancers), Karpenter nodes, the Gateway (the LB controller deletes its load balancer and security groups),
-`platform` (with the observability volumes, if on), `infra`, the state bucket. At the end it checks what could still
-cost money (instances, volumes, NAT gateways, Elastic IPs, load balancers). Your local files stay ready for the next
-run.
+Type the project name once, then it runs on its own (~20-25 minutes): GitHub CI off, the Argo CD applications (if on:
+otherwise Argo CD would recreate what is deleted next), project namespaces (volumes, load balancers), Karpenter nodes,
+the Gateway (the LB controller deletes its load balancer and security groups), `platform` (with the observability
+volumes, if on), `infra`, the state bucket. At the end it checks what could still cost money (instances, volumes, NAT
+gateways, Elastic IPs, load balancers). Your local files stay ready for the next run.
 
 ### 9. Cost guardian (optional, once)
 
@@ -365,11 +378,14 @@ More in [docs/notes.md](docs/notes.md) (phase 6, "Useful commands").
    before platform) and to the `validate` loop of `terraform-pr.yml`.
 6. **AWS permissions for the pods** in that root: one `terraform/modules/pod-identity-role` call per ServiceAccount,
    with only the actions and resources that app needs (no `*`).
-7. **Kubernetes manifests** in `k8s/<app>/`: a namespace labeled `gateway-access=true`, Deployment (resource
+7. **Kubernetes manifests** in `k8s/apps/<app>/` (the folder name is the namespace): Deployment (resource
    requests, liveness/readiness probes), Service, HTTPRoute to the Gateway `public` in namespace `gateway`,
-   the ServiceAccount whose name matches the Pod Identity association.
-8. **Deploy:** first `kubectl apply -f k8s/<app>/` by hand; later CI or a GitOps tool (Argo CD, Flux) that writes
-   the new image tag into the manifests.
+   the ServiceAccount whose name matches the Pod Identity association. No `namespace:` and no Namespace object:
+   the rules are in [k8s/apps/README.md](k8s/apps/README.md).
+8. **Deploy:** with `enable_gitops = true` a commit is enough: Argo CD creates the namespace (labeled
+   `gateway-access=true`) and keeps it in sync with git; CI writes the new image tag (the commit SHA) into the
+   manifests. Without GitOps: `kubectl create namespace <app>`, `kubectl label namespace <app> gateway-access=true`,
+   `kubectl apply -n <app> -f k8s/apps/<app>/`.
 9. **Team access** (optional): `namespace_editors` in `terraform/infra/terraform.tfvars` gives a team's IAM role
    edit rights only in its namespaces.
 10. **Test with `smoke-test.sh` and your own checks; tear down** with `teardown.sh` (it deletes every project
@@ -405,7 +421,7 @@ The template contains only working code, no empty placeholder modules. This is w
 | What you need                                                                          | Where                                                                                    | Notes                                                                                                                                                         |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Application source code and Dockerfile                                                 | `apps/<app>/`                                                                            | one ECR repository per image: add it to `ecr_repositories`                                                                                                    |
-| Kubernetes manifests (Deployment, Service, HTTPRoute)                                  | `k8s/<app>/`                                                                             | label the namespace `gateway-access=true` so its routes can use the public Gateway                                                                            |
+| Kubernetes manifests (Deployment, Service, HTTPRoute)                                  | `k8s/apps/<app>/`                                                                        | one folder per app, the folder name is the namespace; Argo CD deploys it (`enable_gitops`), see [k8s/apps/README.md](k8s/apps/README.md)                      |
 | Project resources: database (RDS, DynamoDB), S3 buckets, queues, their security groups | a new root, e.g. `terraform/app/` (own state key)                                        | the choice depends on the project; a separate root keeps the platform untouched and lets you destroy the app part alone                                       |
 | AWS permissions for your pods                                                          | in that new root, calling `terraform/modules/pod-identity-role`                          | one role per ServiceAccount, with only the permissions that app needs                                                                                         |
 | Cluster access for a person or team                                                    | `terraform/infra/access.tf`                                                              | access entries: cluster admin or namespace scoped                                                                                                             |
@@ -459,7 +475,7 @@ way it is before changing it.
 - [ ] **metrics-server:** always on (the HPA and `kubectl top`), tested in the next live run
 - [ ] **Phase 7:** cost guardian: budget, anomaly detection, a leftover check, an AI cost summary (optional, toggles)
 - [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle); code done, tested in the next live run
-- [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle)
+- [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle); code done, tested in the next live run
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,

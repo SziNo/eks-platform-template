@@ -1,0 +1,26 @@
+# WHAT the project's applications may do. Every Application of the ApplicationSet is in this project
+# (fixed in applicationset.yaml): a manifest in git cannot choose another one.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: project
+  namespace: {{ .Release.Namespace }}
+spec:
+  description: The project's applications. The platform stays in Terraform.
+
+  # Only from the project's repo
+  sourceRepos:
+    - {{ required "repoURL is required" .Values.repoURL | quote }}
+
+  # Into any namespace of this cluster, EXCEPT the platform's ("!" = deny; a deny always wins)
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+    {{- range required "deniedNamespaces is required" .Values.deniedNamespaces }}
+    - server: https://kubernetes.default.svc
+      namespace: {{ printf "!%s" . | quote }}
+    {{- end }}
+
+  # No cluster-wide objects at all (Namespace, ClusterRole, CRD, ...): the deny list above protects only
+  # namespaced objects. Argo CD creates the app's namespace itself (CreateNamespace in applicationset.yaml).
+  clusterResourceWhitelist: []

@@ -1,0 +1,44 @@
+# One Argo CD Application per folder of <path> (e.g. k8s/apps/backend -> Application "backend" in namespace backend).
+# The {{` ... `}} parts are NOT Helm: Helm prints them as they are, the ApplicationSet controller fills them in.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: project-apps
+  namespace: {{ .Release.Namespace }}
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+
+  generators:
+    - git:
+        repoURL: {{ required "repoURL is required" .Values.repoURL | quote }}
+        revision: {{ required "revision is required" .Values.revision | quote }}
+        directories:
+          - path: {{ printf "%s/*" (required "path is required" .Values.path) | quote }}
+
+  template:
+    metadata:
+      name: '{{`{{ .path.basename }}`}}'
+      # Deleting the Application deletes what it deployed (teardown, or a folder removed from git)
+      finalizers:
+        - resources-finalizer.argoproj.io
+    spec:
+      project: project # fixed here, not in git
+      source:
+        repoURL: {{ .Values.repoURL | quote }}
+        targetRevision: {{ .Values.revision | quote }}
+        path: '{{`{{ .path.path }}`}}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{`{{ .path.basename }}`}}'
+      syncPolicy:
+        automated:
+          prune: true    # removed from git -> removed from the cluster
+          selfHeal: true # changed by hand -> changed back
+        syncOptions:
+          - CreateNamespace=true
+        # The namespace Argo CD creates may attach routes to the public Gateway: the permission only;
+        # the app is public only if its folder has an HTTPRoute
+        managedNamespaceMetadata:
+          labels:
+            gateway-access: "true"

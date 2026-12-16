@@ -1,0 +1,16 @@
+# Test values for CI only (helm lint / helm template in .github/workflows/terraform-pr.yml).
+# The real values come from Terraform (modules/gitops/apps.tf); values.yaml stays empty on purpose.
+repoURL: https://github.com/my-org/my-repo.git
+revision: main
+path: k8s/apps
+deniedNamespaces:
+  [
+    default,
+    kube-system,
+    kube-public,
+    kube-node-lease,
+    gateway,
+    envoy-gateway-system,
+    monitoring,
+    argocd,
+  ]

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: gitops-apps
+description: The project's AppProject and the ApplicationSet that makes one Argo CD Application per folder (installed by Terraform, after the Argo CD chart created the CRDs)
+type: application
+version: 0.1.0
