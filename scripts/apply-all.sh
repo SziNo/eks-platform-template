@@ -11,9 +11,8 @@
 # ==========================================================================================
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-# Approximate cost per hour of the running environment (USD, eu-west-1): 3 NAT gateways, EKS control plane,
-# 2 system nodes, the NLB, Karpenter nodes when used. TODO(after the first live run): fill in from the real
-# bill (Cost Explorer), not from an estimate.
+# Cost per hour of the running environment (USD, eu-west-1), from the real bill of live test 1 (Cost Explorer):
+# 0.60 USD for 1.3 hours, two thirds of it the 3 NAT gateways. Karpenter nodes and the optional stacks add to it.
 COST_PER_HOUR_USD="0.5"
 
 BOOTSTRAP="$TF_DIR/bootstrap"
@@ -169,4 +168,11 @@ echo "Pods that are not Running / Completed (should be empty):"
 kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded
 echo
 info "Gateway '$gateway': http://$address  (DNS of a new NLB can take a few minutes)"
+# The optional stacks have no public endpoint: how to reach them (the commands are Terraform outputs)
+if [ "$(tfvar_raw "$PLATFORM/terraform.tfvars" enable_observability)" = "true" ]; then
+  info "Grafana: $(tf platform output -raw grafana_port_forward)   (user admin, password: terraform -chdir=terraform/platform output -raw grafana_admin_password)"
+fi
+if [ "$(tfvar_raw "$PLATFORM/terraform.tfvars" enable_gitops)" = "true" ]; then
+  info "Argo CD: $(tf platform output -raw argocd_port_forward)   (user admin, password: $(tf platform output -raw argocd_admin_password_command))"
+fi
 info "Next: ./scripts/smoke-test.sh, and at the end ./scripts/teardown.sh"

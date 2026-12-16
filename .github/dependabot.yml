@@ -30,6 +30,7 @@ updates:
       - /terraform/bootstrap
       - /terraform/infra
       - /terraform/platform
+      - /terraform/account
     schedule:
       interval: weekly
       day: monday

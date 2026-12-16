@@ -4,8 +4,8 @@ A reusable, production-style **Amazon EKS platform** built with Terraform, desig
 Create a new repo from it, add your application, and deploy it to a ready platform.
 Built step by step as a learning and portfolio project, with a focus on **understanding AWS and Kubernetes permissions**.
 
-> **Status:** the template code is complete (phases 0-6 and the lifecycle scripts); the first live run is next.
-> See the roadmap below.
+> **Status:** the template code is complete: phases 0-9, the lifecycle scripts and the docs. Phases 0-7 ran live;
+> the optional observability and GitOps stacks run first in the next live test. See the roadmap below.
 
 ## What the platform includes
 
@@ -473,9 +473,11 @@ way it is before changing it.
 - [x] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
 - [x] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
 - [ ] **metrics-server:** always on (the HPA and `kubectl top`), tested in the next live run
-- [ ] **Phase 7:** cost guardian: budget, anomaly detection, a leftover check, an AI cost summary (optional, toggles)
+- [x] **Phase 7:** cost guardian: budget, anomaly detection, a leftover check, an AI cost summary (optional, toggles); tested live
 - [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle); code done, tested in the next live run
 - [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle); code done, tested in the next live run
+- [x] **Docs:** learning notes, the permissions study guide (Hungarian), a guide per technology, check questions
+- [ ] **Live test 2:** metrics-server, observability and GitOps together, then the open items of `docs/notes.md`
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,

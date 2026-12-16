@@ -45,7 +45,7 @@ fail_test() { results+=("FAIL  $1"); warn "FAIL: $1"; failed=1; }
 
 # Always clean up, also when a test fails or you press Ctrl+C. Deleting the namespace deletes everything
 # in it; the PVC's EBS volume is deleted by the EBS CSI driver (reclaimPolicy: Delete).
-# # shellcheck disable=SC2317,SC2329 # called by the trap below (SC2317: the same check in shellcheck before 0.10)
+# shellcheck disable=SC2317,SC2329 # called by the trap below (SC2317: the same check in shellcheck before 0.10)
 cleanup() {
   log "Cleanup"
   kubectl delete namespace "$NS" "$NS_DENIED" --ignore-not-found --wait=false > /dev/null || true

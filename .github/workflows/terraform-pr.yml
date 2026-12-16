@@ -53,7 +53,7 @@ jobs:
             echo "::endgroup::"
           done
 
-  # ---------- Our own Helm charts (Karpenter NodePool, Gateway): rendered without a cluster ----------
+  # ---------- Our own Helm charts (Karpenter NodePool, Gateway, Argo CD objects): rendered without a cluster ----------
   helm-charts:
     name: helm-charts
     runs-on: ubuntu-24.04
