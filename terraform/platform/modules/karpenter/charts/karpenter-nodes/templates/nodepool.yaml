@@ -27,6 +27,11 @@ spec:
         - key: karpenter.k8s.aws/instance-generation
           operator: Gt
           values: ["4"] # no old instance generations
+        - key: karpenter.k8s.aws/instance-size
+          operator: NotIn
+          # The VPC CNI allows only 4-11 pods on these: the DaemonSets (aws-node, kube-proxy, ebs-csi-node,
+          # pod identity agent, node-exporter, alloy) would take half of them (live test 2: alloy "Too many pods")
+          values: ["nano", "micro", "small"]
 
       expireAfter: 720h # every node is replaced after 30 days: fresh AMIs and patches without manual work
 

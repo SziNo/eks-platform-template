@@ -3,6 +3,9 @@
 
 controller:
   type: daemonset # one pod on EVERY node, the system nodes too (no nodeSelector): their pods log as well
+  # A node agent must land on every node, even a full one: with this priority it evicts an app pod (Karpenter
+  # finds that one a new place). Karpenter counts only the DaemonSets that existed when it launched the node.
+  priorityClassName: system-node-critical
 
 alloy:
   configMap:

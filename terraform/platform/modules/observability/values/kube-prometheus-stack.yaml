@@ -75,5 +75,6 @@ kube-state-metrics:
 
 # node-exporter is a DaemonSet: it must run on EVERY node, the system nodes too, so no nodeSelector
 prometheus-node-exporter:
+  priorityClassName: system-node-critical # like alloy.yaml: a node agent must land on every node, even a full one
   resources:
     requests: { cpu: 10m, memory: 32Mi }
