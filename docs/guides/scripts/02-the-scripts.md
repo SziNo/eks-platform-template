@@ -71,6 +71,7 @@ fi
 ```text
 0. checks          tools · the three tfvars · same project / owner / region · my identity in the admin list (warn)
                    my IP in public_access_cidrs · the OIDC subject vs GitHub · free Elastic IPs · the CI tfvars copy
+                   the EC2 Spot service-linked role (Karpenter + spot: missing → offer to create it)
    cost            ~0.5 USD/hour · the cost guardian installed? (warn) · "Build the whole environment now?" [y/N]
 1. bootstrap       init · tf_apply (the state bucket)
    remote state    override removed (stop if a local state has resources) · backend.hcl written · init -reconfigure
@@ -104,6 +105,18 @@ eip_free=$(( ${eip_quota%.*} - eip_used + eip_ours ))     # ours do not count: o
   not reach the cluster after a 20-minute infra apply.
 - **The OIDC check** is live test 1's lesson: a value GitHub decides is compared with GitHub's answer.
 - **The Elastic IP check:** the quota is shared by the whole account; without it the network would fail half-built.
+- **The spot role check** is live test 2's lesson: without `AWSServiceRoleForEC2Spot` Karpenter silently launches
+  on-demand only. It asks before creating (one-time, account-wide, free); "no" only warns.
+
+```bash
+if aws iam get-role --role-name AWSServiceRoleForEC2Spot > /dev/null 2>&1; then
+  info "EC2 Spot service-linked role: exists"
+elif confirm "The EC2 Spot service-linked role is missing: ... Create it now (one-time, account-wide, free)?"; then
+  aws iam create-service-linked-role --aws-service-name spot.amazonaws.com > /dev/null
+else
+  warn "no EC2 Spot service-linked role: Karpenter launches on-demand nodes only (more expensive)"
+fi
+```
 
 **The switch to the remote state:**
 
@@ -194,7 +207,7 @@ One question at the start (type the project name), then it runs alone for about 
 | Step | What                                                                                                           | Why here                                                                            |
 | ---- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | 1    | `github-ci-secrets.sh --disable`                                                                               | no CI run against a disappearing environment                                        |
-| 2    | Argo CD's ApplicationSets and Applications, then every project namespace (not `KEEP_NAMESPACES`)               | Argo CD would recreate them; PVCs and load balancers go while their controllers run |
+| 2    | Argo CD's ApplicationSets and Applications (stuck ones: finalizers removed after 3 min), then the namespaces   | Argo CD would recreate them; PVCs and load balancers go while their controllers run |
 | 3    | Karpenter NodePools, then wait for the instances                                                               | they are not in the state                                                           |
 | 4    | the Gateways, then wait for the NLB and its security groups                                                    | the LB Controller deletes the SGs a little after the NLB                            |
 | 5    | `terraform destroy` platform                                                                                   | the controllers go only now                                                         |
@@ -202,7 +215,7 @@ One question at the start (type the project name), then it runs alone for about 
 | 7    | `terraform destroy` infra                                                                                      | –                                                                                   |
 | 8    | the state bucket through a temporary override file                                                             | `prevent_destroy` cannot take a variable                                            |
 | 9    | kubeconfig entries removed, `backend_override.tf` back                                                         | local mode again                                                                    |
-| 10   | report: what still costs money; the cost guardian reminder                                                     | exact checks by type first, the lagging tagging API last                            |
+| 10   | report: what still costs money (the guardian's own resources left out); the cost guardian reminder             | exact checks by type first, the lagging tagging API last                            |
 
 ```bash
 KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring argocd"
@@ -228,6 +241,20 @@ tf bootstrap destroy -input=false -auto-approve
 
 - **The rule behind the order:** delete what a controller created **while that controller still runs**, and wait for
   the result, not for the command (live test 1, problem 3).
+- **A wait needs a way out** (live test 2): an Argo CD Application with a finalizer Argo CD ignores would block step 2
+  forever. After 3 minutes the teardown removes the finalizers that are left, with a warning:
+
+```bash
+if ! kubectl wait applications.argoproj.io --all --all-namespaces --for=delete --timeout=3m > /dev/null 2>&1; then
+  for app in $(kubectl get applications.argoproj.io --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{" "}{end}'); do
+    warn "Argo CD did not delete the Application $app in 3 minutes: removing its finalizers ..."
+    kubectl -n "${app%%/*}" patch applications.argoproj.io "${app#*/}" --type merge -p '{"metadata":{"finalizers":null}}'
+  done
+fi
+```
+
+`${app%%/*}` cuts everything from the first `/` (the namespace), `${app#*/}` everything up to it (the name).
+
 - **Every step checks first** (does the cluster exist? the bucket? the CRD?): a teardown interrupted at any point can
   be started again.
 - **`-auto-approve` here, but not in `apply-all.sh`:** the one deliberate confirmation (the project name) covers the

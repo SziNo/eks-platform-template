@@ -1,6 +1,7 @@
 # 09. Observability: Prometheus, Grafana, Loki, Alloy
 
-> Not yet live-tested: the stack runs for the first time in the next live test. Findings will be added here.
+> Live-tested in live test 2 (2026-12-17): 27 Prometheus targets, the `kube-system` logs in Loki, Grafana with the
+> generated password, the teardown without a hanging namespace or volume. One fix: the node agents' priority (Alloy).
 
 ## The problem
 
@@ -250,6 +251,7 @@ resource "helm_release" "alloy" {
 ```yaml
 controller:
   type: daemonset          # one pod on EVERY node
+  priorityClassName: system-node-critical   # a full node makes room for it (an app pod is evicted, Karpenter reschedules it)
 alloy:
   configMap: { create: true }
   mounts:
@@ -302,15 +304,18 @@ loki.write "default" {
 - **Low-cardinality labels:** every distinct label value is a new index stream in Loki; Kubernetes labels like a pod
   template hash would make it slow and big.
 - **Alloy, not Promtail:** Promtail is deprecated, Alloy replaces it.
+- **`system-node-critical`** (also for node-exporter, in `kube-prometheus-stack.yaml`): a node agent must run on EVERY
+  node. Live test 2: Alloy stayed `Pending` ("Too many pods") on a small node launched before the DaemonSet existed.
 
 ### How you reach it
 
 No HTTPRoute, no load balancer, no public URL:
 
 ```bash
-terraform -chdir=terraform/platform output -raw grafana_admin_password      # user: admin
+terraform -chdir=terraform/platform output -raw grafana_admin_password      # user: admin (no newline after it!)
+terraform -chdir=terraform/platform output -raw grafana_admin_password | clip.exe   # WSL: straight to the clipboard
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
-# http://localhost:3000; Explore → Loki for the logs
+# http://localhost:3000; Dashboards (the list: http://localhost:3000/dashboards); Explore → Loki for the logs
 ```
 
 A port-forward goes through the Kubernetes API with **your** credentials: whoever reaches Grafana already has cluster
@@ -351,14 +356,17 @@ kubectl auth can-i list secrets -A --as=system:serviceaccount:monitoring:kube-pr
 
 ## When it fails
 
-| Symptom                                                    | Meaning                                                                                      |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| plan: "enable_observability needs enable_karpenter = true" | working as designed                                                                          |
-| pods `Pending` for minutes                                 | a Karpenter node is starting (the 900 s timeout covers it), or the NodePool limit is reached |
-| Prometheus targets of the control plane "down"             | the EKS control plane parts were not switched off in the values                              |
-| no logs in Loki                                            | `kubectl -n monitoring logs ds/alloy`: RBAC (`pods/log`) or the Loki URL                     |
-| Alloy `permission denied` on `/var/log/pods`               | a hostPath configuration on Bottlerocket: read through the API                               |
-| the `monitoring` namespace hangs at destroy                | a finalizer of the operator's objects: the operator was removed first (the teardown order)   |
+| Symptom                                                                       | Meaning                                                                                      |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| plan: "enable_observability needs enable_karpenter = true"                    | working as designed                                                                          |
+| pods `Pending` for minutes                                                    | a Karpenter node is starting (the 900 s timeout covers it), or the NodePool limit is reached |
+| Prometheus targets of the control plane "down"                                | the EKS control plane parts were not switched off in the values                              |
+| no logs in Loki                                                               | `kubectl -n monitoring logs ds/alloy`: RBAC (`pods/log`) or the Loki URL                     |
+| Alloy `permission denied` on `/var/log/pods`                                  | a hostPath configuration on Bottlerocket: read through the API                               |
+| one Alloy pod `Pending`, "Too many pods"                                      | a full (small) node: `priorityClassName: system-node-critical`, no small Karpenter sizes     |
+| the Grafana password is refused                                               | copied with the prompt: `output -raw` prints no newline (use `\| clip.exe` on WSL)           |
+| EBS CSI logs: "could not find the requested resource (get volumesnapshot...)" | the `snapshot-controller` addon is not installed: noise, PVCs work                           |
+| the `monitoring` namespace hangs at destroy                                   | a finalizer of the operator's objects: the operator was removed first (the teardown order)   |
 
 ## More
 

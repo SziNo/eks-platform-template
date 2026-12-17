@@ -231,11 +231,18 @@ resource "helm_release" "karpenter" {
   depends_on = [module.controller_role]
 }
 
+locals {
+  nodes_chart_dir  = "${path.module}/charts/karpenter-nodes"
+  # the SHA-1 of every chart file: an edited template changes the values, so Terraform upgrades the release
+  nodes_chart_hash = sha1(join("", [for f in fileset(local.nodes_chart_dir, "**") : filesha1("${local.nodes_chart_dir}/${f}")]))
+}
+
 resource "helm_release" "nodes" {
   name      = "karpenter-nodes"
-  chart     = "${path.module}/charts/karpenter-nodes"   # a local folder
+  chart     = local.nodes_chart_dir                     # a local folder
   namespace = "kube-system"
   values = [yamlencode({
+    chartHash      = local.nodes_chart_hash             # unused by the templates: only to trigger an upgrade
     clusterName    = var.cluster_name
     nodeRoleName   = module.node_role.role_name
     amiAlias       = var.node_pool.ami_alias
@@ -260,6 +267,8 @@ resource "helm_release" "nodes" {
   is installed by the Karpenter release in the **same** apply, so the first plan would fail. `helm_release` does not
   check CRDs at plan time, takes its values from Terraform, and is testable with `helm template`. The same trick is
   used for the Gateway (guide 08) and the Argo CD objects (guide 10).
+- **Why `chartHash`:** the helm provider sees a change of a LOCAL chart only through a new `version` in `Chart.yaml`.
+  Live test 2: an edited NodePool template planned "no changes". The hash of the files makes every edit visible.
 
 `charts/karpenter-nodes/templates/ec2nodeclass.yaml` (shortened)
 
@@ -314,6 +323,9 @@ spec:
         - key: karpenter.k8s.aws/instance-generation
           operator: Gt
           values: ["4"]
+        - key: karpenter.k8s.aws/instance-size
+          operator: NotIn
+          values: ["nano", "micro", "small"]                          # 4-11 pods only: the DaemonSets take half
       expireAfter: 720h                 # every node replaced after 30 days: fresh AMIs
   limits:
     cpu: {{ required "nodePool.cpuLimit is required" .Values.nodePool.cpuLimit | quote }}
@@ -323,10 +335,10 @@ spec:
     consolidateAfter: 1m
 ```
 
-| Object         | Answers                         | Highlights                                                                   |
-| -------------- | ------------------------------- | ---------------------------------------------------------------------------- |
-| `EC2NodeClass` | **how** does a node look in AWS | the node role (by name), discovery tags, IMDSv2 hop 1, two volumes, our tags |
-| `NodePool`     | **which** nodes, **how many**   | spot + on-demand, families by requirement, **limits**, consolidation         |
+| Object         | Answers                         | Highlights                                                                           |
+| -------------- | ------------------------------- | ------------------------------------------------------------------------------------ |
+| `EC2NodeClass` | **how** does a node look in AWS | the node role (by name), discovery tags, IMDSv2 hop 1, two volumes, our tags         |
+| `NodePool`     | **which** nodes, **how many**   | spot + on-demand, families by requirement, no small sizes, **limits**, consolidation |
 
 - **`limits` is a cost ceiling:** a broken Deployment asking for 100 replicas cannot launch unlimited EC2; the extra
   pods stay Pending.
@@ -335,6 +347,14 @@ spec:
 - **`required`** is the Helm version of "no defaults": a missing value fails with our message, never installs a
   half-configured node class. `toJson` prints a list as `["a","b"]`.
 - **Karpenter does not use metrics:** it reacts to pod **requests**, consolidation too.
+- **No `nano`, `micro`, `small`** (live test 2): the VPC CNI allows only 4-11 pods on them, and six DaemonSets
+  (aws-node, kube-proxy, ebs-csi-node, pod identity agent, node-exporter, Alloy) take half. Karpenter counts only the
+  DaemonSets that exist when it launches a node, so one created later (Alloy) found no room.
+- **Spot needs a service-linked role:** `AWSServiceRoleForEC2Spot`, once per account. Karpenter's policy may not
+  create it, and without it Karpenter falls back to on-demand **silently** (live test 2). `apply-all.sh` checks it and
+  offers to create it: `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`.
+- **Drift:** change the NodePool, and Karpenter replaces the nodes that no longer match by itself. Nodes that still
+  match (e.g. on-demand, still allowed) stay: `kubectl delete nodeclaims --all` replaces them.
 
 ## Permissions in this part
 
@@ -365,14 +385,17 @@ diff <(grep -oE '"?Sid"?: *"?[A-Za-z0-9]+' /tmp/karpenter-cfn.yaml | grep -oE '[
 
 ## When it fails
 
-| Symptom                                                         | Meaning                                                                                            |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| instances start in EC2 but no node appears                      | the `EC2_LINUX` access entry is missing (the kubelet gets 401)                                     |
-| no NodeClaim at all, the log says `AccessDenied … iam:PassRole` | the PassRole statement names another role                                                          |
-| "no subnets found" / "no security groups found"                 | the discovery tags (guide 02, `aws_ec2_tag`) do not equal the cluster name                         |
-| apply: `LimitExceeded … PolicySize: 6144`                       | a policy grew too long: split it                                                                   |
-| first plan: `no matches for kind "NodePool"`                    | `kubernetes_manifest` used for a CRD object: use the local chart                                   |
-| instances keep running after a destroy, the VPC delete hangs    | Karpenter's nodes are not in the state: delete the NodePools and wait first (`teardown.sh` step 3) |
+| Symptom                                                                      | Meaning                                                                                              |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| instances start in EC2 but no node appears                                   | the `EC2_LINUX` access entry is missing (the kubelet gets 401)                                       |
+| no NodeClaim at all, the log says `AccessDenied … iam:PassRole`              | the PassRole statement names another role                                                            |
+| "no subnets found" / "no security groups found"                              | the discovery tags (guide 02, `aws_ec2_tag`) do not equal the cluster name                           |
+| apply: `LimitExceeded … PolicySize: 6144`                                    | a policy grew too long: split it                                                                     |
+| first plan: `no matches for kind "NodePool"`                                 | `kubernetes_manifest` used for a CRD object: use the local chart                                     |
+| instances keep running after a destroy, the VPC delete hangs                 | Karpenter's nodes are not in the state: delete the NodePools and wait first (`teardown.sh` step 3)   |
+| only `on-demand` nodes, the log says `ServiceLinkedRoleCreationNotPermitted` | the account has no `AWSServiceRoleForEC2Spot`: create it once (`apply-all.sh` offers it)             |
+| a DaemonSet pod `Pending`, "Too many pods"                                   | a small node is full: the NodePool excludes small sizes; node agents need a high `priorityClassName` |
+| an edited `charts/karpenter-nodes` template: the plan shows no change        | `chartHash` missing: the helm provider sees a local chart only through `Chart.yaml`'s version        |
 
 ## More
 

@@ -15,21 +15,21 @@ k8s/apps/
     └── ...
 ```
 
-- A new folder is deployed within a few minutes after the commit; a deleted folder is removed with everything in it
-  (the namespace stays, empty).
+- A new folder is deployed within a few minutes after the commit (the ApplicationSet reads the repo every 3 minutes);
+  a deleted folder is removed with everything in it (the namespace stays, empty). Both checked in live test 2.
 - Plain Kubernetes manifests (or a `kustomization.yaml`), no Argo CD objects: the platform's ApplicationSet makes the
   Application, in the AppProject `project` (`terraform/platform/modules/gitops/charts/gitops-apps`).
 - A change by hand (`kubectl edit`, `kubectl scale`) is changed back: git is the source of truth.
 
 ## The rules (the AppProject enforces them)
 
-| Rule                                                                                           | Why                                                            |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| No `namespace:` in the manifests (or the folder's name)                                        | the namespace is the folder's name; Argo CD creates it         |
-| No cluster-wide objects (`Namespace`, `ClusterRole`, CRDs, ...)                                | a sync with one fails: they belong to the platform (Terraform) |
-| Folder names: not a platform namespace (`kube-system`, `gateway`, `monitoring`, `argocd`, ...) | the AppProject denies them                                     |
-| A Deployment scaled by an HPA: leave `replicas` out                                            | otherwise Argo CD and the HPA overwrite each other             |
-| Images from ECR with a fixed tag (the commit SHA), not `latest`                                | a new image = a new tag in git = a new commit Argo CD sees     |
+| Rule                                                                                           | Why                                                        |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| No `namespace:` in the manifests (or the folder's name)                                        | the namespace is the folder's name; Argo CD creates it     |
+| No cluster-wide objects (`ClusterRole`, CRDs, ...) and no `Namespace` manifests                | they belong to the platform; Argo CD creates the namespace |
+| Folder names: not a platform namespace (`kube-system`, `gateway`, `monitoring`, `argocd`, ...) | the AppProject denies them                                 |
+| A Deployment scaled by an HPA: leave `replicas` out                                            | otherwise Argo CD and the HPA overwrite each other         |
+| Images from ECR with a fixed tag (the commit SHA), not `latest`                                | a new image = a new tag in git = a new commit Argo CD sees |
 
 ## Public traffic
 
@@ -47,6 +47,23 @@ spec:
 ```
 
 Without an HTTPRoute nothing is public.
+
+A `Namespace` manifest of a platform namespace (`monitoring`, `argocd`, ...) is refused twice: the AppProject denies
+the destination, and the API server refuses any change of a platform namespace by Argo CD (`namespace-guard.yaml`, a
+ValidatingAdmissionPolicy).
+
+## Testing a change from a branch
+
+Normally `gitops.revision = "main"` and stays so: what is merged is what runs. To try a GitOps change on a TEST
+cluster before it goes into `main`:
+
+1. Commit it on a branch and push it (Argo CD reads GitHub, not your machine): `git push -u origin my-branch`.
+2. `terraform/platform/terraform.tfvars`: `revision = "my-branch"` in the `gitops` object, then
+   `terraform -chdir=terraform/platform plan -out=tfplan` (1 change: `gitops-apps`) and `apply tfplan`.
+3. Test it (the ApplicationSet reads the branch within 3 minutes).
+4. Back: `revision = "main"`, plan + apply again; then a pull request, or delete the branch.
+
+The revision is the same for EVERY application: never point a shared cluster at a branch, and never forget step 4.
 
 ## Status
 

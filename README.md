@@ -4,8 +4,8 @@ A reusable, production-style **Amazon EKS platform** built with Terraform, desig
 Create a new repo from it, add your application, and deploy it to a ready platform.
 Built step by step as a learning and portfolio project, with a focus on **understanding AWS and Kubernetes permissions**.
 
-> **Status:** the template code is complete: phases 0-9, the lifecycle scripts and the docs. Phases 0-7 ran live;
-> the optional observability and GitOps stacks run first in the next live test. See the roadmap below.
+> **Status:** the template code is complete: phases 0-9, the lifecycle scripts and the docs. Every phase ran live,
+> the optional observability and GitOps stacks in live test 2. See the roadmap below.
 
 ## What the platform includes
 
@@ -67,8 +67,11 @@ use the root user: create an IAM user with MFA, or use IAM Identity Center (SSO)
 nodes, a Network Load Balancer, Karpenter nodes when used, a little CloudWatch and S3. Check the
 [AWS Pricing Calculator](https://calculator.aws/) for your region, and always finish with `./scripts/teardown.sh`.
 A short test (build, check, destroy) fits in about an hour; live test 1 cost about 0.60 USD for 1.3 hours (Cost
-Explorer), two thirds of it the 3 NAT gateways. Observability adds a Karpenter node and two small gp3 volumes;
-GitOps a few small pods on the Karpenter nodes.
+Explorer), two thirds of it the 3 NAT gateways. Observability and GitOps add two small Karpenter nodes (spot) and two
+small gp3 volumes; live test 2 measured every part with all toggles on (2 h 19 min), a per-toggle estimate follows.
+
+**Spot instances** need the account-wide service-linked role `AWSServiceRoleForEC2Spot` once. Without it Karpenter
+silently launches on-demand nodes only (more expensive). `apply-all.sh` checks it and offers to create it (free).
 
 **Service quotas** (new or small accounts can have lower limits). The defaults are usually enough; check them once:
 
@@ -472,17 +475,26 @@ way it is before changing it.
 - [x] **Phase 5:** platform: AWS Load Balancer Controller, Karpenter, Gateway API, default gp3 StorageClass
 - [x] **Phase 6:** Terraform CI/CD (plan on pull requests, apply with approval)
 - [x] **Lifecycle:** scripts (apply-all, smoke-test, teardown) and the first live run
-- [ ] **metrics-server:** always on (the HPA and `kubectl top`), tested in the next live run
+- [x] **metrics-server:** always on (the HPA and `kubectl top`); tested live
 - [x] **Phase 7:** cost guardian: budget, anomaly detection, a leftover check, an AI cost summary (optional, toggles); tested live
-- [ ] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle); code done, tested in the next live run
-- [ ] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle); code done, tested in the next live run
+- [x] **Phase 8:** observability: Prometheus, Grafana, Loki (optional, a toggle); tested live
+- [x] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle); tested live
 - [x] **Docs:** learning notes, the permissions study guide (Hungarian), a guide per technology, check questions
-- [ ] **Live test 2:** metrics-server, observability and GitOps together, then the open items of `docs/notes.md`
+- [x] **Live test 2:** metrics-server, observability and GitOps together, the open items of live test 1
+- [ ] **Cost estimate:** the hourly cost by toggle (NAT count, Karpenter, observability, GitOps), from the bill of live test 2
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,
 the missing default StorageClass, the LB controller's security groups at teardown, tags on the system nodes.
 Not run live yet: the image push (`ecr-push.yml`). Details in [docs/notes.md](docs/notes.md), "Live test 1".
+
+**Live test 2 (2026-12-17):** everything on (3 NAT gateways, Karpenter, observability, GitOps, the cost guardian):
+build, smoke test (12/12), Grafana and Argo CD, GitOps apps from a branch, the CI plan against the live environment,
+teardown (9m42s, nothing left). It found five problems that no plan, lint or `helm template` can show, all fixed and
+checked live the same day (pull request #32): Karpenter's missing spot service-linked role, a node agent with no room
+on a small node, local Helm charts whose changes Terraform did not see, the AppProject blocking Argo CD's own
+namespaces, and Argo CD 3's renamed deletion finalizer (applications stuck in "Deleting"). Details in
+[docs/notes.md](docs/notes.md), "Live test 2".
 
 ## Projects built from this template
 

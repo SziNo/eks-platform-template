@@ -85,8 +85,17 @@ if [ "$cluster_exists" = true ]; then
   # This needs a RUNNING Argo CD: after step 5 nobody could remove the finalizers.
   if kubectl get crd applicationsets.argoproj.io > /dev/null 2>&1; then
     info "Argo CD: deleting the ApplicationSets and Applications (and what they deployed)"
-    kubectl delete applicationsets.argoproj.io --all --all-namespaces --timeout=10m
-    kubectl delete applications.argoproj.io --all --all-namespaces --timeout=10m # also any made by hand
+    kubectl delete applicationsets.argoproj.io --all --all-namespaces --wait=false
+    kubectl delete applications.argoproj.io --all --all-namespaces --wait=false # also any made by hand
+    # Normally gone in seconds. One that stays has a finalizer Argo CD does not act on (live test 2: the name
+    # from before Argo CD 3 is ignored, the Application stays "Deleting" forever). Its finalizers are removed:
+    # the namespaces below are deleted anyway, together with what the Application deployed.
+    if ! kubectl wait applications.argoproj.io --all --all-namespaces --for=delete --timeout=3m > /dev/null 2>&1; then
+      for app in $(kubectl get applications.argoproj.io --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{" "}{end}'); do
+        warn "Argo CD did not delete the Application $app in 3 minutes: removing its finalizers (check the finalizer name, notes: live test 2)"
+        kubectl -n "${app%%/*}" patch applications.argoproj.io "${app#*/}" --type merge -p '{"metadata":{"finalizers":null}}'
+      done
+    fi
   fi
   for ns in $(kubectl get namespaces -o jsonpath='{.items[*].metadata.name}'); do
     [[ " $KEEP_NAMESPACES " == *" $ns "* ]] && continue
@@ -260,13 +269,14 @@ report "load balancers" "$(lbc_load_balancers)"
 report "EKS cluster" "$(aws eks list-clusters --region "$region" --query "clusters[?@=='$cluster']" --output text)"
 [ "$leftovers" = 0 ] && info "nothing that costs money"
 
+# The cost guardian's own resources (Component=cost-guardian) are left out: they stay on purpose
 left=$(aws resourcegroupstaggingapi get-resources --region "$region" \
-  --tag-filters "Key=Project,Values=$project" "Key=Owner,Values=$owner" \
-  --query 'ResourceTagMappingList[].ResourceARN' --output text)
+  --tag-filters "Key=Project,Values=$project" "Key=Owner,Values=$owner" --output json \
+  | jq -r '.ResourceTagMappingList[] | select(any(.Tags[]; .Key == "Component" and .Value == "cost-guardian") | not) | .ResourceARN')
 if [ -n "$left" ]; then
   # Usually deleted ones: the tagging API forgets them only after a while (up to an hour)
-  info "the tagging API still lists (usually already deleted, checked above):"
-  tr '\t' '\n' <<< "$left" | sed 's/^/    /'
+  info "the tagging API still lists $(wc -l <<< "$left") resource(s) (usually already deleted, checked above):"
+  while IFS= read -r arn; do info "    $arn"; done <<< "$left"
 fi
 if cost_guardian_installed; then
   info "the cost guardian still runs (a few cents a month); done for longer? ./scripts/cost-guardian.sh destroy"
