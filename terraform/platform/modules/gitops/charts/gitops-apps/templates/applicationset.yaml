@@ -19,9 +19,13 @@ spec:
   template:
     metadata:
       name: '{{`{{ .path.basename }}`}}'
-      # Deleting the Application deletes what it deployed (teardown, or a folder removed from git)
+      # Deleting the Application deletes what it deployed (teardown, or a folder removed from git).
+      # The name changed in Argo CD 3: the old resources-finalizer.argoproj.io is now IGNORED (no error, no
+      # cleanup: the Application stays "Deleting" forever, live test 2). Check after an upgrade:
+      #   kubectl -n argocd exec argo-cd-argocd-application-controller-0 -- sh -c \
+      #     "grep -aoE 'resources-finalizer[a-z0-9./-]*' \$(command -v argocd-application-controller) | sort -u"
       finalizers:
-        - resources-finalizer.argoproj.io
+        - resources-finalizer.argocd.argoproj.io
     spec:
       project: project # fixed here, not in git
       source:

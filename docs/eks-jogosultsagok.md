@@ -30,6 +30,7 @@
 18. [AWS szolgáltatások egymás között: service role-ok és a confused deputy](#18-aws-szolgáltatások-egymás-között-service-role-ok-és-a-confused-deputy)
 19. [Observability jogosultsági szemmel](#19-observability-jogosultsági-szemmel)
 20. [GitOps: delegált jogosultság](#20-gitops-delegált-jogosultság)
+21. [A második éles futás tanulságai jogosultsági szemmel](#21-a-második-éles-futás-tanulságai-jogosultsági-szemmel)
 
 ---
 
@@ -1728,6 +1729,13 @@ awk '/^  [A-Za-z]+Policy:$/ {p=$1} /"Sid":/ {gsub(/[",]/, "", $2); print p, $2}'
 
 A NodePool hasznos beállításai: **`limits`** (CPU és memória felső korlát az egész poolra: költségvédelem egy elszabadult Deployment ellen), **`disruption.consolidationPolicy: WhenEmptyOrUnderutilized`** (üres vagy alulhasznált node-ok összevonása), **`expireAfter: 720h`** (30 naponta friss node, friss AMI-val).
 
+**A spot és a service-linked role.** Az első spot indításhoz az accountban léteznie kell az `AWSServiceRoleForEC2Spot` **service-linked role**-nak: ezt az EC2 Spot szolgáltatás veszi fel, nem a Karpenter. Létrehozni az `iam:CreateServiceLinkedRole` joggal lehet, de a hivatalos Karpenter policy ezt **szándékosan nem** adja meg (egy accountszintű objektum nem egy cluster controller dolga). Ha hiányzik, a `CreateFleet` `AuthFailure.ServiceLinkedRoleCreationNotPermitted` hibát ad, és a Karpenter **csendben on-demandra vált** (21.1). A template `apply-all.sh`-ja ezért a build előtt ellenőrzi, és felajánlja a létrehozását (egyszer, ingyenes, az egész accountra szól):
+
+```bash
+aws iam get-role --role-name AWSServiceRoleForEC2Spot --query Role.Arn --output text   # NoSuchEntity = hiányzik
+aws iam create-service-linked-role --aws-service-name spot.amazonaws.com
+```
+
 ### 13.5 Gateway API
 
 A Gateway API a Kubernetes Ingress utódja: egy **GatewayClass** (melyik megvalósítás), egy **Gateway** (a belépési pont: listenerek, TLS, mely namespace-ekből csatlakozhatnak route-ok) és **HTTPRoute**-ok (útvonalszabályok, az alkalmazások namespace-eiben). Két tipikus megvalósítás EKS-en, **eltérő jogosultsági igénnyel**:
@@ -1868,6 +1876,7 @@ A **template-hez** (1–11.) ilyenkor nem kell nyúlni: az új alkalmazások **m
 | PersistentVolumeClaim `Pending`                                                                                                                        | Az EBS CSI drivernek nincs role-ja                                                                                                                                                              | `kubectl describe pvc`; az `ebs-csi-controller` logja                                                                                                                                                                               |
 | A Service / Ingress mögé nem jön létre load balancer                                                                                                   | Az LB controller role-ja hiányzik vagy rossz, vagy hiányoznak a subnet tagek                                                                                                                    | `kubectl logs -n kube-system deploy/aws-load-balancer-controller`                                                                                                                                                                   |
 | A Karpenter nem indít node-ot                                                                                                                          | A controller role kevés (pl. `iam:PassRole` hiányzik a node role-ra), vagy a NodePool limitje betelt                                                                                            | `kubectl logs -n kube-system deploy/karpenter`; `kubectl describe nodepool`                                                                                                                                                         |
+| A Karpenter csak on-demand node-ot indít, pedig a NodePool a spotot is engedi                                                                          | Hiányzik az `AWSServiceRoleForEC2Spot` service-linked role; a Karpenter policyja nem hozhatja létre (13.4, 21.1)                                                                                | `kubectl -n kube-system logs deploy/karpenter \| grep ServiceLinkedRole`; `aws iam get-role --role-name AWSServiceRoleForEC2Spot`                                                                                                   |
 | A GitHub Actions: „Not authorized to perform sts:AssumeRoleWithWebIdentity”                                                                            | A trust policy `sub`-ja nem egyezik (más branch, PR, environment; vagy a repó **immutable subject**et küld: `owner@id/repo@id`, 10.2), vagy hiányzik az `id-token: write`                       | `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` vs. `aws iam get-role --role-name <role> --query 'Role.AssumeRolePolicyDocument.Statement[].Condition'`; a provider audience-e: `aws iam get-open-id-connect-provider` |
 | Új node-ok `NotReady`, a kubelet logjában „cni plugin not initialized”                                                                                 | Nincs CNI: `bootstrap_self_managed_addons = false` mellett a `vpc-cni` addon hiányzik, vagy a node group **előtte** jött létre; vagy a CNI role-ja / associationje rossz (elírt ServiceAccount) | `aws eks describe-addon --addon-name vpc-cni`; `kubectl get pods -n kube-system -l k8s-app=aws-node`; `aws eks list-pod-identity-associations`                                                                                      |
 | Egy addon `DEGRADED`, a Terraform timeoutig vár                                                                                                        | Deployment alapú addon (pl. `coredns`, EBS CSI) a node group **előtt** jött létre, nincs hova ütemezni                                                                                          | `aws eks describe-addon --query 'addon.health'`; a sorrend a Terraformban (`depends_on`)                                                                                                                                            |
@@ -1887,9 +1896,10 @@ A **template-hez** (1–11.) ilyenkor nem kell nyúlni: az új alkalmazások **m
 | Bedrock: `ResourceNotFoundException: Model use case details have not been submitted`                                                                   | Az Anthropic modellekhez accountonként egyszer ki kell tölteni egy use case űrlapot; ez nem IAM (18.4)                                                                                          | Bedrock konzol → Model catalog → a modell; kb. 15 perc után él                                                                                                                                                                      |
 | Egy Lambda `AccessDenied` egy `Describe…` vagy `ce:GetCostAndUsage` hívásnál                                                                           | A függvény role-jából hiányzik az action, vagy a resource-ra szűkítve van, pedig az API nem támogat resource szintű jogot (`"*"` kell)                                                          | `aws iam simulate-principal-policy --policy-source-arn <a függvény role-ja> …`; a Service Authorization Reference „Resource types” oszlopa                                                                                          |
 | Az Alloy (vagy más log gyűjtő) nem fér hozzá a node `/var/log/pods` mappájához, `permission denied`, pedig root                                        | **SELinux** a node-on (Bottlerocket): egy konténer a host fájljait csak privilegizáltan olvashatja (19.2)                                                                                       | `kubectl -n monitoring logs ds/alloy`; megoldás: a logokat a Kubernetes API-n át olvasni (`pods/log` RBAC)                                                                                                                          |
-| Argo CD: „namespace X is not permitted in project” / „resource … is not permitted in project”                                                          | Az **AppProject** tiltja: platform namespace, vagy cluster szintű objektum (pl. `Namespace`) a manifestekben (20.3)                                                                             | `kubectl -n argocd describe application <app>`; `kubectl -n argocd get appproject project -o yaml`                                                                                                                                  |
+| Argo CD: „namespace X is not permitted in project” / „resource … is not permitted in project”                                                          | Az **AppProject** tiltja: platform namespace, vagy egy nem engedett cluster szintű objektum; a `resource :Namespace` a `CreateNamespace` saját namespace-e, ha a whitelist üres (20.3, 21.2)    | `kubectl -n argocd describe application <app>`; `kubectl -n argocd get appproject project -o yaml`                                                                                                                                  |
 | Argo CD ApplicationSet: `authentication required`                                                                                                      | A repó privát, az Argo CD-nek nincs hozzá credentialje (20.5)                                                                                                                                   | `kubectl -n argocd describe applicationset project-apps`; a repó láthatósága                                                                                                                                                        |
-| A lebontás után az `argocd` namespace `Terminating`-ben ragad                                                                                          | Applicationök maradtak a `resources-finalizer.argoproj.io` finalizerrel, de az Argo CD, ami levenné, már nem fut (20.6)                                                                         | `kubectl -n argocd get applications`; a lebontás előbb törölje az ApplicationSetet és az Applicationöket, amíg az Argo CD fut                                                                                                       |
+| Egy Application örökre „Deleting” marad, hiba és esemény nélkül                                                                                        | A finalizer neve az Argo CD 3 előtti (`resources-finalizer.argoproj.io`): az új verzió csendben figyelmen kívül hagyja (20.6, 21.3)                                                             | `kubectl -n argocd get application <app> -o jsonpath='{.metadata.finalizers}'`; az ismert nevek: a controller binárisából (20.6)                                                                                                    |
+| A lebontás után az `argocd` namespace `Terminating`-ben ragad                                                                                          | Applicationök maradtak a finalizerükkel (`resources-finalizer.argocd.argoproj.io`), de az Argo CD, ami levenné, már nem fut (20.6)                                                              | `kubectl -n argocd get applications`; a lebontás előbb törölje az ApplicationSetet és az Applicationöket, amíg az Argo CD fut                                                                                                       |
 
 ### 14.2 Egy pod AWS identitásának ellenőrzése lépésről lépésre
 
@@ -2281,7 +2291,7 @@ Az `aws iam simulate-principal-policy` (14.2) azt mondja meg, hogy **az IAM poli
 
 ## 19. Observability jogosultsági szemmel
 
-> **Élesben még nem ellenőrzött:** a 8. fázis kódja a közös éles tesztben fut először. Ami ott kiderül, ide kerül.
+> **Élesben ellenőrizve** (éles teszt 2, 2026-12-17): a Prometheus 27 targetet gyűjt, a Loki megkapja a logokat, a Grafana a generált jelszóval nyílik. A 19.1 két parancsa: a kube-state-metrics minden Secretet listázhat (`yes`, a várt eredmény), az Alloy a podokra és a `pods/log`-ra csak `get`, `list`, `watch` jogot kapott.
 
 Az observability stack (Prometheus, Grafana, Loki, Alloy a `monitoring` namespace-ben) **egyetlen AWS hívást sem** végez: helyben, gp3 köteteken tárol. A jogosultsági kérdések itt mind a **Kubernetes** oldalon vannak, és egy harmadik szinten, **a node operációs rendszerén**.
 
@@ -2303,6 +2313,8 @@ Az observability stack (Prometheus, Grafana, Loki, Alloy a `monitoring` namespac
 kubectl auth can-i list secrets -A --as=system:serviceaccount:monitoring:kube-prometheus-stack-kube-state-metrics
 kubectl auth can-i --list --as=system:serviceaccount:monitoring:alloy | grep -E 'pods|log'
 ```
+
+EKS-en a `--list` figyelmeztet („webhook authorizer does not support user rule resolution”): az access entryk egy webhook authorizeren át működnek, amit a `--list` nem tud felsorolni. Az RBAC-ből adott jogok (mint itt) így is látszanak.
 
 ### 19.2 A harmadik kapu: SELinux a node-on
 
@@ -2333,7 +2345,7 @@ Ezek **subresource**-ok: a `pods` olvasása nem jelenti a `pods/portforward` jog
 
 ## 20. GitOps: delegált jogosultság
 
-> **Élesben még nem ellenőrzött:** a 9. fázis kódja a közös éles tesztben fut először. Ami ott kiderül, ide kerül.
+> **Élesben ellenőrizve** (éles teszt 2, 2026-12-17), két javítással: az AppProject-nek engednie kell a `Namespace` objektumot, és ezt egy ValidatingAdmissionPolicy egészíti ki (20.3, 20.7); a törlési finalizer neve az Argo CD 3-ban megváltozott (20.6). Mindkettőt csak egy éles futás tudta megmutatni (21).
 
 ### 20.1 Ki telepít, és kinek a jogával?
 
@@ -2373,16 +2385,17 @@ spec:
     - { server: https://kubernetes.default.svc, namespace: "!kube-system" } # …KIVÉVE a platformé
     - { server: https://kubernetes.default.svc, namespace: "!argocd" }      # (a lista: apps.tf)
     # … gateway, envoy-gateway-system, monitoring, default, kube-public, kube-node-lease
-  clusterResourceWhitelist: []   # semmilyen cluster szintű objektum
+  clusterResourceWhitelist:      # cluster szintű objektumból CSAK Namespace (a CreateNamespace miatt)
+    - { group: "", kind: Namespace }
 ```
 
-| Szabály                              | Mit véd ki                                                                               |
-| ------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `sourceRepos`: csak a projekt repója | egy Application nem húzhat be idegen repóból manifesteket                                |
-| `!` tiltások (a deny mindig nyer)    | egy `kube-system` vagy `monitoring` nevű mappa nem írhatja felül a platformot            |
-| `clusterResourceWhitelist: []`       | nincs `ClusterRole`, `ClusterRoleBinding` (egy `cluster-admin` kötés!), CRD, `Namespace` |
+| Szabály                                 | Mit véd ki                                                                    |
+| --------------------------------------- | ----------------------------------------------------------------------------- |
+| `sourceRepos`: csak a projekt repója    | egy Application nem húzhat be idegen repóból manifesteket                     |
+| `!` tiltások (a deny mindig nyer)       | egy `kube-system` vagy `monitoring` nevű mappa nem írhatja felül a platformot |
+| `clusterResourceWhitelist`: `Namespace` | nincs `ClusterRole`, `ClusterRoleBinding` (egy `cluster-admin` kötés!), CRD   |
 
-**Miért nincs `Namespace` sem:** a namespace tiltólista **csak namespace-be tartozó** objektumokra érvényes. Egy `Namespace` objektum cluster szintű: ha engedélyezett lenne, egy `kube-system` nevű `Namespace` manifest átvehetné a valódi `kube-system`-et, és amikor később kikerül a gitből, a `prune` **törölné**. A namespace-t ezért az Argo CD maga hozza létre (`CreateNamespace`), a mappa nevével, és a címkéjét (`gateway-access: "true"`) is a platform adja, nem a git.
+**Miért kell a `Namespace`, és mi a veszélye.** Az Argo CD a namespace-t maga hozza létre (`CreateNamespace`), a mappa nevével, és a címkéjét (`gateway-access: "true"`) is a platform adja, nem a git. Az eredeti terv szerint ehhez nem kellett engedély, ezért volt üres a whitelist. **Ez tévedés volt** (21.2): a `CreateNamespace` ugyanolyan szinkronizálási feladat, mint bármi más, és az üres lista minden alkalmazást megállított. A veszély viszont valós: a namespace tiltólista **csak namespace-be tartozó** objektumokra érvényes, a cluster szintűeknél az Argo CD **csak a fajtát** nézi, a nevet nem. Egy `monitoring` nevű `Namespace` manifest a gitben átvehetné a valódi `monitoring`-ot, és amikor később kikerül a gitből, a `prune` **törölné**. Ezt zárja el a második zár (20.7).
 
 **Egy alkalmazás a saját namespace-ében még mindig sokat tehet:** Role-t és RoleBindinget hozhat létre, akár a beépített `admin` ClusterRole-ra kötve, de **csak a saját namespace-ében**. Ez a namespace határa (5.2), és szándékos: egy alkalmazás a saját területén önálló.
 
@@ -2404,10 +2417,77 @@ Az Argo CD a gitet **olvassa**. Nyilvános repónál ehhez nem kell credential; 
 
 ### 20.6 Finalizer és a lebontás sorrendje
 
-Minden Application kap egy `resources-finalizer.argoproj.io` finalizert: a törlése addig vár, amíg az Argo CD el nem távolítja mindazt, amit telepített. Ez **jó** (egy kitörölt mappa után nem marad semmi), de egy feltétele van: **az Argo CD-nek futnia kell**. A lebontás ezért:
+Minden Application kap egy `resources-finalizer.argocd.argoproj.io` finalizert: a törlése addig vár, amíg az Argo CD el nem távolítja mindazt, amit telepített. Ez **jó** (egy kitörölt mappa után nem marad semmi), de egy feltétele van: **az Argo CD-nek futnia kell**. A lebontás ezért:
 
 1. **először** az ApplicationSetet és az Applicationöket törli, és megvárja (az Argo CD még fut, a finalizerek lekerülnek);
 2. csak **utána** a projekt namespace-eket (különben a `selfHeal` újra létrehozná őket);
 3. és csak a végén magát az Argo CD-t (a `platform` destroy).
 
-Ugyanaz a minta, mint a Karpenter node-jainál (13.4) és az LB controller security groupjainál (17.3): **amit egy controller hozott létre, azt akkor kell törölni, amikor az a controller még fut**, és az eredményre kell várni, nem a parancsra.
+Ugyanaz a minta, mint a Karpenter node-jainál (13.4) és az LB controller security groupjainál (17.3): **amit egy controller hozott létre, azt akkor kell törölni, amikor az a controller még fut**, és az eredményre kell várni, nem a parancsra. **De nem a végtelenségig:** a `teardown.sh` 3 percet vár, utána leveszi a beragadt finalizereket, és figyelmeztet (a namespace-eket a következő lépés amúgy is törli).
+
+**A név az Argo CD 3-ban megváltozott** (21.3). A régi `resources-finalizer.argoproj.io` (a legtöbb leírásban még ez szerepel) az új verzióban **semmit nem csinál**: nincs hiba, nincs esemény, az Application örökre „Deleting” marad. Hogy egy adott verzió milyen neveket ismer, a controller binárisából derül ki:
+
+```bash
+kubectl -n argocd exec argo-cd-argocd-application-controller-0 -- sh -c \
+  "grep -aoE 'resources-finalizer[a-z0-9./-]*' \$(command -v argocd-application-controller) | sort -u"
+```
+
+### 20.7 A második zár: ValidatingAdmissionPolicy
+
+Az AppProject-et az Argo CD maga érvényesíti (20.2), és a cluster szintű objektumoknál csak a fajtát nézi. A platform namespace-eit ezért egy **második, a Kubernetes API serverben ülő** szabály védi: egy **ValidatingAdmissionPolicy** (VAP), a `gitops-apps` chart `namespace-guard.yaml` fájljában.
+
+```yaml
+kind: ValidatingAdmissionPolicy
+spec:
+  failurePolicy: Fail                       # ha nem értékelhető ki, elutasít
+  matchConstraints:                         # namespace létrehozás, módosítás, törlés
+    resourceRules: [ { apiGroups: [""], apiVersions: ["v1"], operations: [CREATE, UPDATE, DELETE], resources: [namespaces] } ]
+  matchConditions:                          # csak az argocd namespace ServiceAccountjaira
+    - expression: 'request.userInfo.username.startsWith("system:serviceaccount:argocd:")'
+  validations:                              # a lista: a deniedNamespaces (apps.tf)
+    - expression: '!(request.name in ["default","kube-system",…,"monitoring","argocd"])'
+```
+
+| Tulajdonság                       | Miért fontos                                                                                                |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Beépített (GA 1.30 óta)           | nincs külön controller (mint a Kyverno vagy a Gatekeeper), nincs mit frissíteni vagy ami leállhat           |
+| Az API server érvényesíti         | egy Argo CD hiba, egy rossz manifest vagy egy közvetlen hívás az Argo CD ServiceAccountjával sem kerüli meg |
+| `matchConditions` a felhasználóra | rád és a Terraformra nem vonatkozik: a platform továbbra is kezelheti a saját namespace-eit                 |
+| `failurePolicy: Fail`             | biztonsági szabálynál a „nem tudom eldönteni” = nem                                                         |
+
+**Így ellenőrizheted, módosítás nélkül:** a `--dry-run=server` végigviszi a kérést a teljes ellenőrzési láncon (hitelesítés, RBAC, admission), de nem ment semmit; a `--as` egy másik identitás nevében kérdez.
+
+```bash
+SA=system:serviceaccount:argocd:argocd-application-controller
+kubectl label ns monitoring x=1 --dry-run=server --as=$SA   # Forbidden: ValidatingAdmissionPolicy ... denied
+kubectl label ns hello x=1 --dry-run=server --as=$SA        # labeled (server dry run)
+kubectl label ns monitoring x=1 --dry-run=server            # te: labeled
+```
+
+**Az elv:** egy széles jogú helyettes (20.1) korlátját oda kell tenni, ahol **nem ő** dönt. Az AppProject az Argo CD saját szabálya; a VAP a Kubernetesé. A kettő együtt mélységi védelem (defense in depth): ha az egyik hibázik, a másik még megfog.
+
+---
+
+## 21. A második éles futás tanulságai jogosultsági szemmel
+
+Az éles teszt 2-ben (2026-12-17) minden be volt kapcsolva. Öt hibát talált, ebből három jogosultsági vagy annak látszott. Egyiket sem mutatta a `plan`, a linterek, a `helm template` vagy a CI.
+
+### 21.1 A Karpenter csak on-demand node-ot indított (egy hiányzó service-linked role)
+
+- **Tünet:** mindkét app node `on-demand`, pedig a NodePool a spotot preferálja.
+- **Ok:** az `AWSServiceRoleForEC2Spot` hiányzott; a Karpenter policyja nem hozhatja létre, és a hibát (`AuthFailure.ServiceLinkedRoleCreationNotPermitted`) csak a saját logjába írta, a tartalék on-demand indítás pedig sikerült.
+- **Javítás:** egyszeri létrehozás; az `apply-all.sh` ellenőrzi (13.4).
+- **Tanulság:** egy **service-linked role** a szolgáltatás saját identitása (mint a 18.1 service role-jai, de az AWS kezeli). Egy tartalék út (fallback) eltakarja a hibát: azt kell ellenőrizni, **mi** indult el, nem azt, hogy **valami** elindult.
+
+### 21.2 `resource :Namespace is not permitted in project` (egy téves feltételezés)
+
+- **Ok:** a `CreateNamespace` az Argo CD-ben szinkronizálási feladat, az AppProject ugyanúgy ellenőrzi, mint bármi mást. Az üres whitelist ezért minden alkalmazást megállított.
+- **Javítás:** a whitelist engedi a `Namespace`-t, a VAP (20.7) pedig elzárja a platform namespace-eit.
+- **Tanulság:** egy másik program belső működéséről szóló feltételezést **tesztelni** kell, nem tényként leírni. A javítás nyitott egy rést (a név nem számít), és a rést egy **másik rétegben** zártuk be.
+
+### 21.3 Az Application örökre „Deleting” maradt (nem jogosultság, de annak látszott)
+
+- **Tünet:** a mappa törlése után az Application megkapta a `deletionTimestamp`-et, és semmi más nem történt. Nem volt `Forbidden`, `DeletionError` vagy esemény.
+- **Kizárva, egyenként:** a jogosultság (az Argo CD RBAC-ja gyakorlatilag minden), egy beragadt `operation`, a controller sora (újraindítás), a shardok, a forrás útvonala, az ApplicationSet (kézi Applicationökkel is beragadt).
+- **Ok:** az Argo CD 3 új finalizer nevet használ (20.6); a régit csendben figyelmen kívül hagyja.
+- **Tanulság:** ha nincs hibaüzenet, az nem jelenti, hogy nincs hiba. A „miért nem történik semmi” kérdésnél a **debug log** (`controller.log.level: debug`) és a **futó verzió** (itt: a bináris) az igazság forrása, nem a leírások.

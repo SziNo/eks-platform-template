@@ -616,6 +616,36 @@ they would keep running, cost money, and block the VPC delete.
 
 </details>
 
+**8.8 (build)** Live test 2: the NodePool allows spot, yet both Karpenter nodes were on-demand, and nothing failed.
+Why?
+
+<details><summary>Answer</summary>
+
+The account had no `AWSServiceRoleForEC2Spot`. Karpenter's policy may not create a service-linked role (by design), so
+`CreateFleet` failed for spot with `AuthFailure.ServiceLinkedRoleCreationNotPermitted`, and Karpenter fell back to
+on-demand. The error was only in Karpenter's log. Fix: create the role once; `apply-all.sh` checks it.
+
+</details>
+
+**8.9 (build)** Why does the NodePool exclude `nano`, `micro` and `small`?
+
+<details><summary>Answer</summary>
+
+The VPC CNI allows only 4-11 pods on them, and six DaemonSets take a pod on every node. Karpenter counts only the
+DaemonSets that exist when it launches a node: in live test 2 Alloy, created later, found no room ("Too many pods").
+
+</details>
+
+**8.10 (build)** You edit `charts/karpenter-nodes/templates/nodepool.yaml`, and `terraform plan` says "no changes".
+Why, and what does the template do about it?
+
+<details><summary>Answer</summary>
+
+The helm provider sees a LOCAL chart's change only through a new `version` in `Chart.yaml`. `helm.tf` puts the SHA-1
+of all chart files into the values (`chartHash`), so any edit changes the values and the plan shows an upgrade.
+
+</details>
+
 ---
 
 ## 9. Storage and metrics
@@ -737,6 +767,15 @@ and big.
 
 </details>
 
+**10.9 (build)** Why do Alloy and node-exporter get `priorityClassName: system-node-critical`?
+
+<details><summary>Answer</summary>
+
+A node agent must run on every node. On a full node a pod with a higher priority evicts a lower one, and Karpenter
+finds the evicted app pod a new place. Without it, Alloy stayed `Pending` on a small node in live test 2.
+
+</details>
+
 ---
 
 ## 11. GitOps
@@ -767,7 +806,8 @@ node's kubelet with the node role.
 <details><summary>Answer</summary>
 
 The ApplicationSet no longer finds the folder and deletes the `backend` Application; its finalizer
-(`resources-finalizer.argoproj.io`) deletes everything it deployed. The `backend` namespace stays, empty.
+(`resources-finalizer.argocd.argoproj.io`, the Argo CD 3 name) deletes everything it deployed, within a few minutes
+(the generator reads git every 3 minutes). The `backend` namespace stays, empty: both checked in live test 2.
 
 </details>
 
@@ -826,12 +866,36 @@ rule. The ApplicationSet fixes `project: project` in the platform's template; gi
 
 </details>
 
-**11.10** Why does the AppProject forbid even `Namespace` objects (`clusterResourceWhitelist: []`)?
+**11.10 (build)** Live test 2: every app failed with `resource :Namespace is not permitted in project project`. Why
+does the AppProject now allow `Namespace` objects, and what closes the gap this opens?
 
 <details><summary>Answer</summary>
 
-The `!` deny list protects only namespaced objects. A `Namespace` manifest named `kube-system` could take over the real
-one, and when removed from git, `prune` would delete it. Argo CD creates the namespaces itself (`CreateNamespace`).
+`CreateNamespace` is a sync task like any other, so an empty `clusterResourceWhitelist` denied it. The gap: for
+cluster-wide objects Argo CD checks only the kind, so a `monitoring` Namespace manifest could take over `monitoring`,
+and `prune` would later delete it. A ValidatingAdmissionPolicy (`namespace-guard.yaml`) lets the API server refuse any
+change of a platform namespace by Argo CD's ServiceAccounts.
+
+</details>
+
+**11.11 (build)** A folder is deleted from git; its Application gets a `deletionTimestamp` and stays "Deleting"
+forever, with no error and no event. What was wrong in live test 2, and how do you see it?
+
+<details><summary>Answer</summary>
+
+The finalizer name: Argo CD 3 knows `resources-finalizer.argocd.argoproj.io`; the old `resources-finalizer.argoproj.io`
+is ignored silently. The names a running version knows are in the controller binary (`grep -ao` inside the pod). The
+teardown removes stuck finalizers after 3 minutes, with a warning.
+
+</details>
+
+**11.12 (build)** How do you test the namespace guard without changing anything?
+
+<details><summary>Answer</summary>
+
+`kubectl label ns monitoring x=1 --dry-run=server --as=system:serviceaccount:argocd:argocd-application-controller`:
+`--dry-run=server` runs the whole admission chain without saving, `--as` asks as Argo CD. Expected: `Forbidden`; the
+same for an app's namespace, or without `--as`: allowed.
 
 </details>
 

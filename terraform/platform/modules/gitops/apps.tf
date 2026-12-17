@@ -5,19 +5,26 @@
 #
 # Destroy: the Applications have a finalizer (their resources are deleted first), and only a running
 # Argo CD can remove it. So teardown.sh deletes the ApplicationSet and waits BEFORE Terraform destroys Argo CD.
+#
+# Chart changes: like karpenter-nodes, the hash of the chart's files goes into the values (chartHash), because
+# the helm provider sees a change of a local chart only through a new Chart.yaml version.
 # ==========================================================================================
 
 locals {
+  apps_chart_dir  = "${path.module}/charts/gitops-apps"
+  apps_chart_hash = sha1(join("", [for f in fileset(local.apps_chart_dir, "**") : filesha1("${local.apps_chart_dir}/${f}")]))
+
   # The platform's namespaces (teardown.sh KEEP_NAMESPACES + argocd): no application may deploy into them
   platform_namespaces = ["default", "kube-system", "kube-public", "kube-node-lease", "gateway", "envoy-gateway-system", "monitoring", local.namespace]
 }
 
 resource "helm_release" "apps" {
   name      = "gitops-apps"
-  chart     = "${path.module}/charts/gitops-apps" # a local folder instead of a repository
+  chart     = local.apps_chart_dir # a local folder instead of a repository
   namespace = kubernetes_namespace_v1.this.metadata[0].name
 
   values = [yamlencode({
+    chartHash        = local.apps_chart_hash # only to trigger an upgrade (see above)
     repoURL          = var.settings.repo_url
     revision         = var.settings.revision
     path             = var.settings.path

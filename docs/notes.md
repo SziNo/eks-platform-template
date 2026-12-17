@@ -405,6 +405,11 @@ the policies with the official template at every upgrade.
 fails. `kubectl_manifest` works but is an extra, non-HashiCorp provider. A local chart is not checked at plan time,
 gets its values from Terraform, and is testable with `helm template`.
 
+**A local chart's template change is invisible to Terraform** (live test 2): the helm provider sees a local chart's
+change only through a new `version` in `Chart.yaml`, so an edited template planned "no changes". Fix: the SHA-1 of all
+the chart's files goes into the values (`chartHash`, unused by the templates): any edit changes the values, so the
+plan shows an upgrade. _Alternative:_ bump `version` by hand at every edit: correct, but easy to forget (it was).
+
 | Object         | Question                   | Here                                                                                                            |
 | -------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `EC2NodeClass` | **How** does a node look?  | Bottlerocket alias, the node role, subnets + SG by discovery tag, IMDSv2 hop 1, encrypted gp3 xvda + xvdb, tags |
@@ -416,6 +421,15 @@ gets its values from Terraform, and is testable with `helm template`.
 - `ami_alias` allows only Bottlerocket (the block devices assume its two volumes); `@latest` follows releases.
 - **Destroy:** deleting a NodePool does not wait for the instances: `teardown.sh` deletes them first and waits.
 - Karpenter picks instance **families by requirements**, so new generations (e.g. `t8i.small`) appear by themselves.
+- **Spot needs a service-linked role:** the first spot launch in an account needs `AWSServiceRoleForEC2Spot`, and the
+  official Karpenter policy may not create it (by design). Without it `CreateFleet` fails with
+  `AuthFailure.ServiceLinkedRoleCreationNotPermitted` and Karpenter **silently** launches on-demand (live test 2).
+  `apply-all.sh` checks it and offers to create it: account-wide, one-time, free. Not in Terraform: it may already
+  exist in an account, and a `destroy` would delete it for everyone.
+- **No `nano`, `micro`, `small`** (`karpenter.k8s.aws/instance-size NotIn`): the VPC CNI allows only 4-11 pods on
+  them, and the six DaemonSets (aws-node, kube-proxy, ebs-csi-node, pod identity agent, node-exporter, Alloy) take half.
+- **Drift:** after a NodePool change Karpenter replaces the nodes that no longer match by itself. A change that old
+  nodes still satisfy (e.g. spot preferred, on-demand still allowed) needs `kubectl delete nodeclaims --all`.
 
 **Helm templates are not YAML:** `{{ }}` is rendered before the file becomes YAML. Prettier turned `{{ required … }}`
 into `{ { required … } }` (`invalid map key`): `.prettierignore` has `**/charts/*/templates/`. Red underlines in VS
@@ -676,16 +690,16 @@ state is in S3. After a teardown, before a local plan: `init -reconfigure`.
 
 ### The teardown order: delete what a controller created while it still runs
 
-| Step | What                                                                              | Why here                                                                                                                |
-| ---- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| 1    | GitHub CI off                                                                     | no CI run against a disappearing environment                                                                            |
-| 2    | Argo CD applications (phase 9), then every project namespace                      | Argo CD would recreate the namespaces; PVCs (EBS CSI) and load balancers (LB Controller) go while their controllers run |
-| 3    | Karpenter NodePools, wait for the instances                                       | not in the state                                                                                                        |
-| 4    | Gateways, wait for the NLB AND its security groups                                | the controller deletes the SGs a little after the NLB (live test 1, problem 3)                                          |
-| 5    | `terraform destroy` platform                                                      | the LB Controller goes only now; `monitoring` and `argocd` namespaces with it                                           |
-| 6    | leftover check: LBs, instances, volumes (waits for `deleting`), LB Controller SGs | they would block the VPC delete: stop with a clear message                                                              |
-| 7–8  | `destroy` infra; the state bucket                                                 | –                                                                                                                       |
-| 9–10 | local files; report what still costs money                                        | the tagging API lags: exact checks by type first                                                                        |
+| Step | What                                                                                                     | Why here                                                                                                                |
+| ---- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 1    | GitHub CI off                                                                                            | no CI run against a disappearing environment                                                                            |
+| 2    | Argo CD applications (phase 9; stuck ones: finalizers removed after 3 min), then every project namespace | Argo CD would recreate the namespaces; PVCs (EBS CSI) and load balancers (LB Controller) go while their controllers run |
+| 3    | Karpenter NodePools, wait for the instances                                                              | not in the state                                                                                                        |
+| 4    | Gateways, wait for the NLB AND its security groups                                                       | the controller deletes the SGs a little after the NLB (live test 1, problem 3)                                          |
+| 5    | `terraform destroy` platform                                                                             | the LB Controller goes only now; `monitoring` and `argocd` namespaces with it                                           |
+| 6    | leftover check: LBs, instances, volumes (waits for `deleting`), LB Controller SGs                        | they would block the VPC delete: stop with a clear message                                                              |
+| 7–8  | `destroy` infra; the state bucket                                                                        | –                                                                                                                       |
+| 9–10 | local files; report what still costs money                                                               | the tagging API lags: exact checks by type first                                                                        |
 
 **The state bucket and `prevent_destroy`:** it cannot take a variable, and the code must not be edited. An **override
 file can change lifecycle arguments**, so the script writes a temporary `zz_teardown_override.tf` (`force_destroy =
@@ -960,6 +974,7 @@ terraform/platform/
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Toggle                      | `enable_observability`, default `false`; the validation demands `enable_karpenter = true`                                              | always on: about 10 more pods and two volumes for every test run, even when nobody looks at them                                                                                           |
 | Where it runs               | Karpenter nodes (`nodeSelector: node-role: apps`); the DaemonSets (node-exporter, Alloy) on every node                                 | the system nodes: 2 × t3.medium hold at most 17 pods each, most of them taken by the platform                                                                                              |
+| Node agents' priority       | `priorityClassName: system-node-critical` for node-exporter and Alloy: on a full node they evict an app pod (Karpenter reschedules it) | the default priority: Alloy stayed `Pending` ("Too many pods") on a node launched before the DaemonSet existed (live test 2)                                                               |
 | Metrics                     | kube-prometheus-stack 96.2.2 (Prometheus operator v0.95.2): one chart with Prometheus, Grafana, Alertmanager, the exporters and rules  | Amazon Managed Prometheus + Managed Grafana: costs more, needs IAM and SSO setup; separate charts: more versions to keep in step                                                           |
 | Logs                        | Loki (chart 7.7.0), `SingleBinary`, 1 replica, filesystem on a gp3 PVC                                                                 | `SimpleScalable` (the chart default): 3+ components and an object store (S3) for a test cluster; CloudWatch Logs (Container Insights): costs per GB, and the logs are not in Grafana       |
 | Log collector               | Alloy (chart 1.17.0), DaemonSet, reads the logs through the Kubernetes API (`loki.source.kubernetes`)                                  | Promtail: deprecated (end of life), Alloy replaces it. Reading `/var/log/pods` from the node (hostPath): Bottlerocket's SELinux blocks containers from the host's files without privileges |
@@ -1021,23 +1036,25 @@ k8s/apps/                            one folder per application (README.md: the 
 
 ### Decisions
 
-| Decision                    | Chosen                                                                                                                                       | Alternatives and why not                                                                                                                                                                                                  |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Toggle                      | `enable_gitops`, default `false`; the validation demands `enable_karpenter = true`                                                           | always on: 5 more pods in every test run                                                                                                                                                                                  |
-| What Argo CD manages        | only the project's applications                                                                                                              | "everything GitOps" (the platform too): the platform would be half Terraform, half Argo CD (decided before phase 7)                                                                                                       |
-| Installation                | chart `argo/argo-cd` 10.20.12 (Argo CD v3.6.6): controller, server, repo-server, redis, applicationset controller                            | with Dex (SSO) and notifications: two more pods that a test cluster does not use                                                                                                                                          |
-| Where it runs               | Karpenter nodes (`global.nodeSelector: node-role: apps`)                                                                                     | the system nodes: no room (17 pods per t3.medium)                                                                                                                                                                         |
-| UI access                   | `kubectl port-forward` to the Service (plain HTTP inside the cluster: `server.insecure`)                                                     | an HTTPRoute on the public Gateway: an admin UI on the internet; without `server.insecure`: a self-signed certificate warning on every port-forward                                                                       |
-| Admin password              | Argo CD generates it (`argocd-initial-admin-secret`); the output is the command that reads it                                                | `random_password` in Terraform (like Grafana): it would be in the Terraform state, and Argo CD wants a bcrypt hash                                                                                                        |
-| How apps are defined        | an **ApplicationSet** (git directory generator): one Application per folder of `k8s/apps/`, made by the platform                             | "app of apps" (a root Application reading Application YAMLs from git): every YAML chooses its own `project:`, and `project: default` may deploy anything anywhere, `kube-system` too. A one-line bypass of the AppProject |
-| What an app may do          | AppProject `project`: only from the project's repo, into any namespace EXCEPT the platform's (deny list), no cluster-wide objects at all     | the `default` project: no limits. Allowing `Namespace` objects: a `kube-system` Namespace manifest, later removed from git, would make `prune` delete `kube-system` (the deny list protects only namespaced objects)      |
-| Namespaces                  | Argo CD creates them (`CreateNamespace`), the folder name, labeled `gateway-access: "true"`                                                  | Namespace manifests in git: see above. Without the label: no app could ever be public. The label is only the permission: without an HTTPRoute nothing is public                                                           |
-| Sync                        | automatic, `prune` + `selfHeal`                                                                                                              | manual sync: not really GitOps; without `prune`, an app removed from git keeps running                                                                                                                                    |
-| Repo                        | public, `https://`, no credentials (the validation checks the `https://`)                                                                    | a private repo: a deploy key or a GitHub App in an Argo CD repository Secret: a later step                                                                                                                                |
-| New image versions          | not in the platform: the project's CI writes the image tag (the commit SHA) into the manifests                                               | Argo CD Image Updater: one more component; `latest`: git does not change, Argo CD sees nothing, no rollback                                                                                                               |
-| AppProject + ApplicationSet | a local chart (`charts/gitops-apps`, `ci/test-values.yaml` for the CI)                                                                       | `kubernetes_manifest`: it checks the CRDs at plan time, but they only come with the Argo CD release in the same apply (the same reason as `karpenter-nodes`)                                                              |
-| Teardown                    | step 2 deletes the ApplicationSets and Applications FIRST (and waits), then the project namespaces; `argocd` in `KEEP_NAMESPACES`            | namespaces first: `selfHeal` recreates them, and after step 5 the Applications' finalizer (`resources-finalizer.argoproj.io`) could never be removed: the `argocd` namespace would hang                                   |
-| Smoke test                  | test 8, only if the `argocd` namespace exists: `/healthz` of the server, and the ApplicationSet's `ErrorOccurred = False` (it read the repo) | only the pods: a wrong or private repo URL would not show up                                                                                                                                                              |
+| Decision                    | Chosen                                                                                                                                                 | Alternatives and why not                                                                                                                                                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Toggle                      | `enable_gitops`, default `false`; the validation demands `enable_karpenter = true`                                                                     | always on: 5 more pods in every test run                                                                                                                                                                                  |
+| What Argo CD manages        | only the project's applications                                                                                                                        | "everything GitOps" (the platform too): the platform would be half Terraform, half Argo CD (decided before phase 7)                                                                                                       |
+| Installation                | chart `argo/argo-cd` 10.20.12 (Argo CD v3.6.6): controller, server, repo-server, redis, applicationset controller                                      | with Dex (SSO) and notifications: two more pods that a test cluster does not use                                                                                                                                          |
+| Where it runs               | Karpenter nodes (`global.nodeSelector: node-role: apps`)                                                                                               | the system nodes: no room (17 pods per t3.medium)                                                                                                                                                                         |
+| UI access                   | `kubectl port-forward` to the Service (plain HTTP inside the cluster: `server.insecure`)                                                               | an HTTPRoute on the public Gateway: an admin UI on the internet; without `server.insecure`: a self-signed certificate warning on every port-forward                                                                       |
+| Admin password              | Argo CD generates it (`argocd-initial-admin-secret`); the output is the command that reads it                                                          | `random_password` in Terraform (like Grafana): it would be in the Terraform state, and Argo CD wants a bcrypt hash                                                                                                        |
+| How apps are defined        | an **ApplicationSet** (git directory generator): one Application per folder of `k8s/apps/`, made by the platform                                       | "app of apps" (a root Application reading Application YAMLs from git): every YAML chooses its own `project:`, and `project: default` may deploy anything anywhere, `kube-system` too. A one-line bypass of the AppProject |
+| What an app may do          | AppProject `project`: only from the project's repo, into any namespace EXCEPT the platform's (deny list); of the cluster-wide objects only `Namespace` | the `default` project: no limits. No cluster-wide objects at all: `CreateNamespace` is a sync task too, every app failed with `resource :Namespace is not permitted in project` (live test 2)                             |
+| Platform namespaces         | a ValidatingAdmissionPolicy (`namespace-guard.yaml`): no ServiceAccount of the `argocd` namespace may create, change or delete one                     | the AppProject alone: for cluster-wide objects Argo CD checks only the KIND, so a `monitoring` Namespace manifest would take over `monitoring`, and `prune` would delete it later                                         |
+| Namespaces                  | Argo CD creates them (`CreateNamespace`), the folder name, labeled `gateway-access: "true"`                                                            | Terraform creates them: "a new folder = a new app" would need a Terraform change. Without the label: no app could ever be public. The label is only the permission: without an HTTPRoute nothing is public                |
+| Sync                        | automatic, `prune` + `selfHeal`                                                                                                                        | manual sync: not really GitOps; without `prune`, an app removed from git keeps running                                                                                                                                    |
+| Repo                        | public, `https://`, no credentials (the validation checks the `https://`)                                                                              | a private repo: a deploy key or a GitHub App in an Argo CD repository Secret: a later step                                                                                                                                |
+| New image versions          | not in the platform: the project's CI writes the image tag (the commit SHA) into the manifests                                                         | Argo CD Image Updater: one more component; `latest`: git does not change, Argo CD sees nothing, no rollback                                                                                                               |
+| AppProject + ApplicationSet | a local chart (`charts/gitops-apps`, `ci/test-values.yaml` for the CI)                                                                                 | `kubernetes_manifest`: it checks the CRDs at plan time, but they only come with the Argo CD release in the same apply (the same reason as `karpenter-nodes`)                                                              |
+| Deletion finalizer          | `resources-finalizer.argocd.argoproj.io` (the Argo CD 3 name): deleting an Application deletes what it deployed                                        | the pre-3 name `resources-finalizer.argoproj.io` (still in most guides): Argo CD 3 ignores it silently, the Application stays "Deleting" forever (live test 2)                                                            |
+| Teardown                    | step 2 deletes the ApplicationSets and Applications FIRST (and waits up to 3 minutes, then removes stuck finalizers), then the namespaces              | namespaces first: `selfHeal` recreates them, and after step 5 the Applications' finalizer could never be removed: the `argocd` namespace would hang                                                                       |
+| Smoke test                  | test 8, only if the `argocd` namespace exists: `/healthz` of the server, and the ApplicationSet's `ErrorOccurred = False` (it read the repo)           | only the pods: a wrong or private repo URL would not show up                                                                                                                                                              |
 
 **Two lists that must stay the same:** `KEEP_NAMESPACES` in `scripts/teardown.sh` and `platform_namespaces` in
 `terraform/platform/modules/gitops/apps.tf` (+ `argocd`). A new platform namespace goes into both.
@@ -1056,20 +1073,118 @@ password and deleting `argocd-initial-admin-secret` (the Argo CD docs recommend 
 
 ---
 
+## Live test 2 (2026-12-17)
+
+Everything on: 3 NAT gateways, Karpenter, observability, GitOps, the cost guardian (installed first), CI connected.
+`apply-all.sh` 21m20s (bootstrap 6, infra 55 in 15m36s, platform 49) → `smoke-test.sh` **12/12** (tests 7 and 8 for
+the first time) → Grafana and Argo CD → GitOps apps from a test branch → the CI plan against the live environment →
+`teardown.sh` 9m42s, nothing left. Running from 10:22 to 12:41 UTC (2 h 19 min); the bill by usage type is the input
+of the cost estimate. Times and logs outside the repo (`live-test-2/times.txt`, `apply-all.log`, `teardown.log`).
+
+| Time (UTC) | Karpenter nodes                                 | Why                                      |
+| ---------- | ----------------------------------------------- | ---------------------------------------- |
+| 10:41      | `t8i.small` + `t8i.medium`, on-demand           | problem 1 (spot) and problem 2 (small)   |
+| 10:52      | `c5.large` + `t8i.medium`, spot (2 × gp3 10 Gi) | fixed, `kubectl delete nodeclaims --all` |
+
+Every problem below passed `validate`, `plan`, the linters, `helm template` and the CI: only a run finds them.
+
+### Problem 1: Karpenter launched on-demand only (the spot service-linked role)
+
+- **Symptom:** both app nodes `on-demand`, although the NodePool prefers spot.
+- **Checked:** the Karpenter log: `CreateFleet` → `AuthFailure.ServiceLinkedRoleCreationNotPermitted`;
+  `aws iam get-role --role-name AWSServiceRoleForEC2Spot` → `NoSuchEntity`.
+- **Cause:** spot needs the account-wide `AWSServiceRoleForEC2Spot`; Karpenter's policy may not create it (by design),
+  and it falls back to on-demand **without an error anywhere else**.
+- **Fix:** created once by hand (`aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`);
+  `apply-all.sh` now checks it before the build and offers to create it. Not in Terraform (account-wide, may exist).
+- **Lesson:** a fallback hides a failure: check WHAT was launched, not only THAT something was.
+
+### Problem 2: Alloy `Pending` on a small node ("Too many pods")
+
+- **Cause:** a `t8i.small` holds 11 pods (VPC CNI), six of them DaemonSets. Karpenter counts only the DaemonSets that
+  exist when it launches a node; Alloy is created last (after Loki), so it did not fit.
+- **Fix:** the NodePool excludes `nano`, `micro`, `small`; node-exporter and Alloy get `system-node-critical`.
+  Either one alone is not enough: the size makes room, the priority guarantees a node agent its place later too.
+- **Lesson:** "which node fits" is decided at launch time with what exists at that moment.
+
+### Problem 3: a local chart's change planned "no changes"
+
+- **Cause:** the helm provider sees a local chart's change only through `Chart.yaml`'s `version`.
+- **Fix:** `chartHash` (the SHA-1 of the chart's files) in the values of `karpenter-nodes` and `gitops-apps`.
+- **Lesson:** a plan shows what the PROVIDER compares, not what changed on disk.
+
+### Problem 4: every GitOps app failed: `resource :Namespace is not permitted in project project`
+
+- **Cause:** `CreateNamespace` is a sync task like any other, and `clusterResourceWhitelist: []` denied the Namespace.
+  The design (and these notes) assumed Argo CD creates it outside the project check: wrong.
+- **Fix:** the AppProject allows the `Namespace` kind, and a **ValidatingAdmissionPolicy** (`namespace-guard.yaml`)
+  closes the gap this opens: for cluster-wide objects Argo CD checks only the kind, so a `monitoring` Namespace
+  manifest could take over `monitoring`. The API server now refuses any change of a platform namespace by an Argo CD
+  ServiceAccount (built in since Kubernetes 1.30, no extra controller, `failurePolicy: Fail`).
+- **Checked live:** `kubectl label ns monitoring ... --dry-run=server --as=<argocd controller SA>` → `Forbidden`; the
+  same for `hello` → allowed; the same for me → allowed. The `default` folder → "do not match any of the allowed
+  destinations".
+- **After the fix:** a failed auto-sync of the same commit is not retried (on purpose, no endless loop): a manual Sync
+  (UI or an `operation` patch) or a new commit.
+- **Lesson:** an assumption about another program's internals is tested, not written down as a fact.
+
+### Problem 5: deleted applications stayed "Deleting" forever
+
+- **Symptom:** a folder removed from git: the Application got its `deletionTimestamp`, nothing else happened.
+  No error, no event, no `DeletionError`.
+- **Ruled out one by one:** a leftover `operation` (empty); the controller's queue (restart: no change); "no assigned
+  shard" (harmless with one replica); the missing source path (a valid path: no change); the ApplicationSet (two
+  Applications made by hand, one with the `/background` finalizer: both stuck). The debug log
+  (`controller.log.level: debug`) showed the finalizer step running for 8 ms and doing nothing.
+- **Cause:** Argo CD 3 renamed the finalizer: `resources-finalizer.argocd.argoproj.io` (and `/background`,
+  `/foreground`). The old `resources-finalizer.argoproj.io` is **ignored silently**. Found by listing the names in the
+  controller binary (command in "Useful commands").
+- **Fix:** the new name in `applicationset.yaml` (with the check command as a comment); the ApplicationSet updated the
+  running app's finalizer by itself. Re-test: a folder removed → the app gone in a moment, the route `404`, the
+  namespace kept (empty). `teardown.sh` step 2 got a safety net: an Application still there after 3 minutes gets its
+  finalizers removed, with a warning (the namespaces are deleted right after anyway).
+- **Lesson:** most guides still show the old name; the source of truth is the running version. And a deletion that
+  waits for a controller needs a time limit and a way out.
+
+**Small findings:** a finalizer cannot be ADDED to an object that is being deleted (only removed); the EBS CSI driver
+logs `VolumeSnapshot` errors without the `snapshot-controller` addon (noise only); kube-state-metrics may list every
+Secret (`yes`, as expected in md 19.1), Alloy only reads pods and logs; the `--list` of `can-i` warns about the
+webhook authorizer on EKS (access entries: normal); `fmt -check` also checks the local tfvars (git-ignored).
+
+### Testing GitOps from a branch
+
+Argo CD follows `gitops.revision` (normally `main`). For the test: push a branch, `revision = "<branch>"`, platform
+plan + apply (1 change), test, back to `main`, apply. The branch must be built from the branch with the fixes, or the
+platform apply would undo them. The steps are in `k8s/apps/README.md` ("Testing a change from a branch").
+
+### Working in the terminal: lessons (2)
+
+| What happened                                                       | Lesson                                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| the Grafana password did not work                                   | `output -raw` prints no newline: the prompt sticks to it. `\| clip.exe` (WSL) copies it exactly  |
+| the Grafana Dashboards menu looked empty                            | the submenus (Starred, Playlists) are not the list: click "Dashboards" or open `/dashboards`     |
+| `kubectl get applications -w` printed nothing for minutes           | `-w` prints only objects: no header until the first one; the generator reads git every 3 minutes |
+| the plan of an edited ApplicationSet did not change the running app | an apply was skipped: check the LIVE object (`-o jsonpath`), not only the file                   |
+| `git push` was refused after a rebase                               | the branch history changed: `git push --force-with-lease` (only if nobody else pushed)           |
+| `kubectl label ... --dry-run=server --as=<sa>`                      | the full admission chain (RBAC, policies) without a change: the safe way to test a policy        |
+
 ## Open items for the next live test
 
-The phases 7–9 together, then the findings go into these notes and into md 19–20 (marked "not yet live-tested").
+- **The image push** (`ecr-push.yml`, the immutable subject): with the first project's app (the template has no app).
+- **The `snapshot-controller` addon:** decide (VolumeSnapshots for backups, two small pods on the system nodes) or
+  leave the EBS CSI log noise.
+- **The AI cost summary:** the Anthropic use case form, then `./scripts/cost-guardian.sh test`.
+- **The teardown safety net** for stuck Applications ran only as code; the next run with GitOps shows it in the log
+  (it should print nothing).
+- **The cost estimate:** Cost Explorer by usage type for 2026-12-17 (quantities → unit prices, cross-checked with the
+  Pricing API and `ec2 describe-spot-price-history`), then a toggle-aware estimate instead of `COST_PER_HOUR_USD`.
 
-- **From live test 1:** `teardown.sh` step 4 (the Gateway, the NLB and BOTH security groups gone, no VPC wait); the
-  system nodes and volumes tagged; the CI plan summary without an empty block; `ecr-push.yml` with the immutable subject.
-- **Observability:** every `monitoring` pod `Running` on Karpenter nodes; smoke test 7; Grafana through the
-  port-forward with the output password; the teardown: no hanging namespace, both volumes gone, no warning in step 6;
-  `kubectl auth can-i list secrets` for kube-state-metrics (md 19.1).
-- **GitOps:** every `argocd` pod `Running` on Karpenter nodes; smoke test 8 (`0 applications`); one real app from a
-  temporary folder in `k8s/apps/` (`Synced` + `Healthy`, the namespace label, a manual `kubectl scale` changed back,
-  removing the folder removes the app); a folder named like a platform namespace fails to sync; the teardown deletes
-  the applications in step 2 and `argocd` does not hang.
-- **Cost guardian:** the reminders of `apply-all.sh` and `teardown.sh`; optionally the Anthropic use case form.
+## Next: the first project
+
+`helpdesk-cloud-native`: the helpdesk app (TypeScript + Django + PostgreSQL) in a new repo made from this template
+(`project_name = "helpdesk"`): its images through `ecr-push.yml`, its manifests in `k8s/apps/`, deployed by Argo CD.
+Then an internal knowledge base with AI search (FastAPI + React + PostgreSQL with pgvector). The template README gets
+a "Projects built from this template" table at the top.
 
 ---
 
@@ -1159,6 +1274,14 @@ kubectl -n argocd get applicationset project-apps -o jsonpath='{.status.conditio
 kubectl -n argocd get applications                             # SYNC STATUS, HEALTH STATUS
 kubectl -n argocd describe application <app>                   # why OutOfSync / Degraded
 kubectl -n argocd port-forward svc/argo-cd-argocd-server 8080:80
+kubectl -n argocd get application <app> -o jsonpath='{.metadata.deletionTimestamp} {.metadata.finalizers}'  # stuck?
+kubectl -n argocd patch configmap argocd-cmd-params-cm --type merge -p '{"data":{"controller.log.level":"debug"}}'
+kubectl -n argocd rollout restart statefulset/argo-cd-argocd-application-controller   # the log level after a restart
+# the finalizer names THIS Argo CD version knows (after an upgrade)
+kubectl -n argocd exec argo-cd-argocd-application-controller-0 -- sh -c \
+  "grep -aoE 'resources-finalizer[a-z0-9./-]*' \$(command -v argocd-application-controller) | sort -u"
+kubectl label ns monitoring x=1 --dry-run=server --as=system:serviceaccount:argocd:argocd-application-controller  # the guard
+terraform -chdir=terraform/platform output -raw grafana_admin_password | clip.exe   # WSL: no newline, straight to the clipboard
 ```
 
 ### Helm

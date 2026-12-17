@@ -1,6 +1,7 @@
 # 10. GitOps with Argo CD
 
-> Not yet live-tested: Argo CD runs for the first time in the next live test. Findings will be added here.
+> Live-tested in live test 2 (2026-12-17), with two fixes: the AppProject must allow `Namespace` objects (closed by a
+> ValidatingAdmissionPolicy), and Argo CD 3 renamed the deletion finalizer. Both below.
 
 ## The problem
 
@@ -158,9 +159,10 @@ locals {
 
 resource "helm_release" "apps" {
   name      = "gitops-apps"
-  chart     = "${path.module}/charts/gitops-apps"     # local chart: the CRDs come with the Argo CD release
+  chart     = local.apps_chart_dir                    # local chart: the CRDs come with the Argo CD release
   namespace = kubernetes_namespace_v1.this.metadata[0].name
   values = [yamlencode({
+    chartHash        = local.apps_chart_hash          # SHA-1 of the chart files: an edit triggers an upgrade (guide 07)
     repoURL          = var.settings.repo_url
     revision         = var.settings.revision
     path             = var.settings.path
@@ -188,7 +190,9 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: {{ printf "!%s" . | quote }}                          # ...EXCEPT the platform's ("!" = deny, it always wins)
     {{- end }}
-  clusterResourceWhitelist: []                                         # no cluster-wide objects at all
+  clusterResourceWhitelist:                                            # of the cluster-wide objects ONLY Namespace
+    - group: ""
+      kind: Namespace
 ```
 
 `charts/gitops-apps/templates/applicationset.yaml`
@@ -212,7 +216,7 @@ spec:
     metadata:
       name: '{{`{{ .path.basename }}`}}'
       finalizers:
-        - resources-finalizer.argoproj.io        # deleting the Application deletes what it deployed
+        - resources-finalizer.argocd.argoproj.io # deleting the Application deletes what it deployed (Argo CD 3 name)
     spec:
       project: project                           # fixed HERE, not in git
       source:
@@ -258,12 +262,53 @@ the `default` project, which Argo CD creates by itself, may deploy anything anyw
 
 **The rule behind it:** if a permission decision is in the hands of the party it should limit, it is not a limit.
 
-### Why no Namespace objects either
+### Namespaces: allowed, and guarded
 
-The `!` deny list protects only **namespaced** objects. A `Namespace` is cluster-wide: a `kube-system` Namespace
-manifest in an app folder could take over the real `kube-system`, and when it is later removed from git, `prune` would
-**delete** it. So `clusterResourceWhitelist: []` forbids every cluster-wide object, and Argo CD creates the namespace
-itself (`CreateNamespace`), with the label set by the platform.
+Argo CD creates the namespace itself (`CreateNamespace`), with the label set by the platform. The first design kept
+`clusterResourceWhitelist: []`, assuming that this creation is outside the project check. Live test 2: it is not, every
+app failed with `resource :Namespace is not permitted in project project`. So the AppProject allows `Namespace`.
+
+That opens a gap: the `!` deny list protects only **namespaced** objects, and for cluster-wide ones Argo CD checks
+only the KIND. A `monitoring` Namespace manifest in an app folder could take over the real `monitoring`, and when it
+is later removed from git, `prune` would **delete** it. The gap is closed in another layer, the API server:
+
+`charts/gitops-apps/templates/namespace-guard.yaml`
+
+```yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gitops-platform-namespaces
+spec:
+  failurePolicy: Fail                    # cannot be evaluated → refused
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["namespaces"]
+  matchConditions:                       # only Argo CD's ServiceAccounts: Terraform and you are not affected
+    - name: argo-cd-only
+      expression: 'request.userInfo.username.startsWith("system:serviceaccount:{{ .Release.Namespace }}:")'
+  validations:                           # the AppProject's deny list
+    - expression: '!(request.name in {{ required "deniedNamespaces is required" .Values.deniedNamespaces | toJson }})'
+      messageExpression: '"namespace " + request.name + " belongs to the platform: Argo CD may not create, change or delete it"'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gitops-platform-namespaces
+spec:
+  policyName: gitops-platform-namespaces
+  validationActions: [Deny]
+```
+
+- **ValidatingAdmissionPolicy:** a rule in CEL that the API server itself checks (GA since Kubernetes 1.30): no extra
+  controller like Kyverno or Gatekeeper. Neither a bug in Argo CD nor a manifest in git can get around it.
+- **Defense in depth:** the AppProject is Argo CD's own rule, the policy is Kubernetes'. If one fails, the other holds.
+- **Test it without changing anything:** `--dry-run=server` runs the whole admission chain, `--as` asks as another
+  identity (see "Check it").
 
 ### The teardown order
 
@@ -272,8 +317,12 @@ itself (`CreateNamespace`), with the label set by the platform.
 ```bash
 if kubectl get crd applicationsets.argoproj.io > /dev/null 2>&1; then
   info "Argo CD: deleting the ApplicationSets and Applications (and what they deployed)"
-  kubectl delete applicationsets.argoproj.io --all --all-namespaces --timeout=10m
-  kubectl delete applications.argoproj.io --all --all-namespaces --timeout=10m
+  kubectl delete applicationsets.argoproj.io --all --all-namespaces --wait=false
+  kubectl delete applications.argoproj.io --all --all-namespaces --wait=false
+  # normally gone in seconds; one that stays (a finalizer Argo CD ignores) loses its finalizers after 3 minutes
+  if ! kubectl wait applications.argoproj.io --all --all-namespaces --for=delete --timeout=3m > /dev/null 2>&1; then
+    # ... warn + kubectl patch ... '{"metadata":{"finalizers":null}}' for each one left
+  fi
 fi
 ```
 
@@ -281,22 +330,41 @@ fi
 - The Applications' finalizer can only be removed by a **running** Argo CD. After the platform destroy nobody could,
   and the `argocd` namespace would hang in `Terminating`.
 - `argocd` is in `KEEP_NAMESPACES`: Terraform deletes it in step 5, in the right order.
+- **The finalizer's name changed in Argo CD 3:** `resources-finalizer.argocd.argoproj.io`. The old
+  `resources-finalizer.argoproj.io` (still in most guides) is ignored silently: the Application stays "Deleting"
+  forever, with no error and no event (live test 2). The names a running version knows:
+
+```bash
+kubectl -n argocd exec argo-cd-argocd-application-controller-0 -- sh -c \
+  "grep -aoE 'resources-finalizer[a-z0-9./-]*' \$(command -v argocd-application-controller) | sort -u"
+```
+
+- **A wait needs a way out:** the teardown waits 3 minutes, then removes the finalizers that are left (with a
+  warning); the namespaces are deleted right after, with what the applications deployed.
+
+### Testing a change from a branch
+
+Argo CD follows `gitops.revision` (normally `main`). To try a GitOps change on a test cluster: push a branch,
+`revision = "<branch>"` in the platform tfvars, plan + apply (1 change), test, back to `main`, apply. The revision is
+the same for every application: never on a shared cluster. Steps: `k8s/apps/README.md`.
 
 ## Permissions in this part
 
 **Delegated permissions** (md 20): a program with wide rights works on behalf of whoever can write to git.
 
-| Layer                          | Who decides                     | What it allows                                                            |
-| ------------------------------ | ------------------------------- | ------------------------------------------------------------------------- |
-| Kubernetes RBAC                | the Argo CD chart's ClusterRole | the application-controller: practically everything, everywhere            |
-| **AppProject** (Argo CD's own) | the platform (Terraform)        | an Application: this repo, these namespaces, no cluster-wide objects      |
-| GitHub                         | branch protection, reviews      | who can write to `k8s/apps/` on the followed branch = who can deploy      |
-| AWS                            | –                               | **none**: Argo CD reads a public repo; images are pulled by the node role |
+| Layer                          | Who decides                     | What it allows                                                                 |
+| ------------------------------ | ------------------------------- | ------------------------------------------------------------------------------ |
+| Kubernetes RBAC                | the Argo CD chart's ClusterRole | the application-controller: practically everything, everywhere                 |
+| **AppProject** (Argo CD's own) | the platform (Terraform)        | an Application: this repo, these namespaces, of cluster-wide only Namespace    |
+| **ValidatingAdmissionPolicy**  | the platform (Terraform)        | Argo CD's ServiceAccounts: never create, change or delete a platform namespace |
+| GitHub                         | branch protection, reviews      | who can write to `k8s/apps/` on the followed branch = who can deploy           |
+| AWS                            | –                               | **none**: Argo CD reads a public repo; images are pulled by the node role      |
 
 - **Write access to git is now cluster access** (for the project's namespaces): the followed branch must be protected.
 - **The CI loses its cluster rights:** it pushes images and commits; Argo CD pulls.
 - **The AppProject is enforced by Argo CD, not by Kubernetes:** whoever bypasses Argo CD (its ServiceAccount, the
-  `argocd` namespace) bypasses the AppProject. Nobody else gets access to that namespace.
+  `argocd` namespace) bypasses the AppProject. Nobody else gets access to that namespace, and the platform
+  namespaces are guarded by the API server too (the ValidatingAdmissionPolicy).
 - **Inside its own namespace an app is free** to create Roles and RoleBindings: the namespace is the boundary.
 
 ## Check it
@@ -306,7 +374,12 @@ kubectl -n argocd get pods -o wide                                         # 5 R
 kubectl -n argocd get appproject project -o yaml | grep -A12 destinations  # the deny list
 kubectl -n argocd get applicationset project-apps -o jsonpath='{.status.conditions}' | jq   # ErrorOccurred False
 kubectl -n argocd get applications                                         # one per folder of k8s/apps/
+kubectl get validatingadmissionpolicy gitops-platform-namespaces            # the guard
 ./scripts/smoke-test.sh --skip-karpenter                                   # test 8
+
+# the guard, without changing anything: Forbidden for Argo CD, allowed for you
+kubectl label ns monitoring x=1 --dry-run=server --as=system:serviceaccount:argocd:argocd-application-controller
+kubectl label ns monitoring x=1 --dry-run=server
 
 # the UI
 eval "$(terraform -chdir=terraform/platform output -raw argocd_admin_password_command)"   # user: admin
@@ -319,7 +392,11 @@ kubectl -n argocd port-forward svc/argo-cd-argocd-server 8080:80                
 | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | ApplicationSet `ErrorOccurred True`, "authentication required" | the repo is private (or the URL is wrong)                                  |
 | an Application `OutOfSync`, "namespace X is not permitted"     | the folder is named like a platform namespace                              |
-| "resource … Namespace … is not permitted in project"           | a `Namespace` (or another cluster-wide) object in the folder: remove it    |
+| "resource :Namespace is not permitted in project"              | the AppProject's whitelist has no `Namespace`: `CreateNamespace` needs it  |
+| "ValidatingAdmissionPolicy … belongs to the platform"          | a `Namespace` manifest of a platform namespace in the folder: remove it    |
+| an Application stays "Deleting", no error, no event            | the pre-Argo-CD-3 finalizer name: `resources-finalizer.argocd.argoproj.io` |
+| still `OutOfSync` after fixing the AppProject                  | a failed auto-sync of the same commit is not retried: Sync in the UI       |
+| `kubectl get applications -w` shows nothing for minutes        | the generator reads git every 3 minutes; `-w` prints no header until then  |
 | a hand-made change disappears                                  | `selfHeal`, working as designed: change git instead                        |
 | an HPA and Argo CD fight over `replicas`                       | `replicas` in git: leave it out for HPA-scaled Deployments                 |
 | `argocd` hangs in `Terminating` after a teardown               | Applications with finalizers left, Argo CD already gone: delete them first |

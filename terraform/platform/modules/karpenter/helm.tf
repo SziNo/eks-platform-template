@@ -49,13 +49,23 @@ resource "helm_release" "karpenter" {
 # Destroy order: this release is deleted BEFORE the Karpenter release (depends_on works backwards too),
 # but deleting a NodePool does not wait until Karpenter has terminated its EC2 instances.
 # So teardown.sh first runs `kubectl delete nodepools --all` and waits until the nodes are gone (md 13.4).
+#
+# Chart changes: the helm provider sees a change of a LOCAL chart's files only through a new Chart.yaml version.
+# So the hash of all its files goes into the values (chartHash, unused by the templates): any edit -> an upgrade.
 # ==========================================================================================
+locals {
+  nodes_chart_dir  = "${path.module}/charts/karpenter-nodes"
+  nodes_chart_hash = sha1(join("", [for f in fileset(local.nodes_chart_dir, "**") : filesha1("${local.nodes_chart_dir}/${f}")]))
+}
+
 resource "helm_release" "nodes" {
   name      = "karpenter-nodes"
-  chart     = "${path.module}/charts/karpenter-nodes" # a local folder instead of a repository
-  namespace = "kube-system"                           # only where Helm stores the release; the objects are cluster-wide
+  chart     = local.nodes_chart_dir # a local folder instead of a repository
+  namespace = "kube-system"         # only where Helm stores the release; the objects are cluster-wide
 
   values = [yamlencode({
+    chartHash = local.nodes_chart_hash # see above: only to trigger an upgrade
+
     clusterName    = var.cluster_name
     nodeRoleName   = module.node_role.role_name # node.tf
     amiAlias       = var.node_pool.ami_alias

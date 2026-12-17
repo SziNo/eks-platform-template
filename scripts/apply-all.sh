@@ -85,6 +85,21 @@ eip_free=$(( ${eip_quota%.*} - eip_used + eip_ours ))
   || fail "only $eip_free Elastic IP(s) free in $region (quota ${eip_quota%.*}, used $eip_used), the NAT gateways need $nat_count"
 info "Elastic IPs: $nat_count needed, $eip_free free in $region"
 
+# Spot nodes need the account-wide service-linked role AWSServiceRoleForEC2Spot before the first spot launch.
+# Karpenter's policy may not create it (by design): without it every node silently falls back to on-demand
+# (live test 2). One-time and free; teardown.sh does not delete it.
+if [ "$(tfvar_raw "$PLATFORM/terraform.tfvars" enable_karpenter)" = "true" ] \
+  && grep -E '^[[:space:]]*capacity_types[[:space:]]*=' "$PLATFORM/terraform.tfvars" | grep -q '"spot"'; then
+  if aws iam get-role --role-name AWSServiceRoleForEC2Spot > /dev/null 2>&1; then
+    info "EC2 Spot service-linked role: exists"
+  elif confirm "The EC2 Spot service-linked role is missing: Karpenter could launch on-demand nodes only. Create it now (one-time, account-wide, free)?"; then
+    aws iam create-service-linked-role --aws-service-name spot.amazonaws.com > /dev/null
+    info "EC2 Spot service-linked role: created"
+  else
+    warn "no EC2 Spot service-linked role: Karpenter launches on-demand nodes only (more expensive)"
+  fi
+fi
+
 # CI plans with an uploaded COPY of the infra tfvars: warn if the local file changed since then
 check_ci_tfvars_copy
 
