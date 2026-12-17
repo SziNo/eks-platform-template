@@ -21,6 +21,11 @@ spec:
       namespace: {{ printf "!%s" . | quote }}
     {{- end }}
 
-  # No cluster-wide objects at all (Namespace, ClusterRole, CRD, ...): the deny list above protects only
-  # namespaced objects. Argo CD creates the app's namespace itself (CreateNamespace in applicationset.yaml).
-  clusterResourceWhitelist: []
+  # Cluster-wide objects: only Namespace. CreateNamespace (applicationset.yaml) is a sync task like any other,
+  # so with an empty list every app fails with "resource :Namespace is not permitted" (live test 2).
+  # No ClusterRole, CRD, ...: those belong to the platform (Terraform).
+  # The catch: for cluster-wide objects Argo CD checks only the KIND, not the name, so a Namespace manifest in git
+  # could take over a platform namespace (and prune would delete it). namespace-guard.yaml closes that.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
