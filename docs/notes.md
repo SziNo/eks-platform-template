@@ -669,18 +669,18 @@ new repo ─► github-setup.sh ─► tfvars ─► apply-all.sh ────�
 cost-guardian.sh apply / test / destroy: its own life cycle (months), outside these                bucket, override back
 ```
 
-| Decision                   | Chosen                                                                                                        | Alternatives and why not                                                    |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Shared code                | `scripts/lib/common.sh`, loaded with `source`                                                                 | helpers copied into every script                                            |
-| Strict mode                | `set -euo pipefail` (in `common.sh`)                                                                          | a failed command silently ignored, a half-done run                          |
-| Approval in `apply-all.sh` | per root: plan to a file → shown → `y/N` → apply exactly that plan                                            | `-auto-approve`; Enter alone means NO                                       |
-| Approval in `teardown.sh`  | ONCE: type the project name; then it runs alone (~20-25 min)                                                  | a question per step                                                         |
-| Re-runs                    | every script can be started again after a failure                                                             | –                                                                           |
-| `backend.hcl`              | generated from the bootstrap output                                                                           | copied by hand (derived data, typos)                                        |
-| CI at teardown             | secrets deleted, `CI_AWS_ENABLED=false`                                                                       | kept: they would point to roles and a bucket that do not exist              |
-| Smoke test Karpenter       | on by default, `--skip-karpenter`                                                                             | off by default: an untested main part                                       |
-| Cost warning               | `COST_PER_HOUR_USD="0.5"` from the bill of live test 1                                                        | from memory                                                                 |
-| Cost guardian reminder     | `apply-all.sh` warns if it is not installed, `teardown.sh` says it still runs (local state checked with `jq`) | stop without it (it is optional); ask AWS (depends on toggles, more rights) |
+| Decision                   | Chosen                                                                                                        | Alternatives and why not                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Shared code                | `scripts/lib/common.sh`, loaded with `source`                                                                 | helpers copied into every script                                                                                       |
+| Strict mode                | `set -euo pipefail` (in `common.sh`)                                                                          | a failed command silently ignored, a half-done run                                                                     |
+| Approval in `apply-all.sh` | per root: plan to a file → shown → `y/N` → apply exactly that plan                                            | `-auto-approve`; Enter alone means NO                                                                                  |
+| Approval in `teardown.sh`  | ONCE: type the project name; then it runs alone (~20-25 min)                                                  | a question per step                                                                                                    |
+| Re-runs                    | every script can be started again after a failure                                                             | –                                                                                                                      |
+| `backend.hcl`              | generated from the bootstrap output                                                                           | copied by hand (derived data, typos)                                                                                   |
+| CI at teardown             | secrets deleted, `CI_AWS_ENABLED=false`                                                                       | kept: they would point to roles and a bucket that do not exist                                                         |
+| Smoke test Karpenter       | on by default, `--skip-karpenter`                                                                             | off by default: an untested main part                                                                                  |
+| Cost warning               | `cost-estimate.sh`: line by line from the tfvars switches, prices from the bill of live test 2                | one number for every setting (`COST_PER_HOUR_USD`, live test 1): too low with the optional stacks, too high with 1 NAT |
+| Cost guardian reminder     | `apply-all.sh` warns if it is not installed, `teardown.sh` says it still runs (local state checked with `jq`) | stop without it (it is optional); ask AWS (depends on toggles, more rights)                                            |
 
 **The backend override lifecycle:** no remote state (fresh clone, after a teardown) → the override is active, only
 `validate` and plans. `apply-all.sh`: bootstrap → override deleted → `backend.hcl` generated → `init -reconfigure`.
@@ -1151,6 +1151,35 @@ logs `VolumeSnapshot` errors without the `snapshot-controller` addon (noise only
 Secret (`yes`, as expected in md 19.1), Alloy only reads pods and logs; the `--list` of `can-i` warns about the
 webhook authorizer on EKS (access entries: normal); `fmt -check` also checks the local tfvars (git-ignored).
 
+### The bill: what each part costs
+
+Cost Explorer for 2026-12-17, grouped by `SERVICE` and `USAGE_TYPE` with the quantity (one API call, 0.01 USD): the
+unit price of every part is cost / quantity, so a changing environment (node replacements, a spot switch) does not
+spoil it. **1.52 USD** in total.
+
+| Usage type                          | Quantity     | USD   | Unit price       | Note                                        |
+| ----------------------------------- | ------------ | ----- | ---------------- | ------------------------------------------- |
+| `NatGateway-Bytes`                  | 9.1 GB       | 0.437 | 0.048 / GB       | the images of every pod, pulled through NAT |
+| `NatGateway-Hours`                  | 9 h          | 0.432 | 0.048 / h        | 3 × 3: a started hour is billed in full     |
+| `AmazonEKS-Hours:perCluster`        | 2.03 h       | 0.203 | 0.100 / h        |                                             |
+| `BoxUsage:t3.medium`                | 3.97 h       | 0.181 | 0.0456 / h       | the 2 system nodes                          |
+| `SpotUsage:c5.large`, `:t8i.medium` | 1.64, 1.68 h | 0.113 | 0.040, 0.028 / h | Karpenter, spot                             |
+| `PublicIPv4:InUseAddress`           | 11.8 h       | 0.059 | 0.005 / h        | 3 NAT + 3 NLB addresses                     |
+| `LoadBalancerUsage`                 | 2 h          | 0.050 | 0.0252 / h       | idle: no LCUs                               |
+| `EBS:VolumeUsage.gp3`               | 0.29 GB-mo   | 0.025 | 0.088 / GB-month | ~90 GB on average                           |
+| `BoxUsage:t8i.*` (before the fix)   | 0.27 h       | 0.011 | 0.054, 0.027 / h | problem 1: on-demand                        |
+
+- **The surprise:** the NAT **traffic** cost as much as the NAT **hours**. Every image comes through the NAT, again
+  after every node replacement. It is a one-off per build (4-9 GB), shown separately by `cost-estimate.sh`.
+- **The check:** the model (0.472 USD/h × 2.32 h + 0.44 USD of NAT traffic = 1.54) matches the bill (1.52).
+- **Not on the bill:** the control plane logs (inside the CloudWatch free tier) and the cost guardian (Lambda free
+  tier; Cost Explorer is called only by the weekly AI summary).
+- **Karpenter nodes per stack**, from the requests: observability alone (~0.4 vCPU, ~2 GiB, ~13 pods with the
+  DaemonSets) fits one medium node; with GitOps (+5 pods) the 17-pod limit needs a second one. Observability without
+  GitOps is the next live run's check.
+- **Prices in the script, not from the Pricing API:** the API has no spot prices, is slower and needs a right more.
+  Measured from the bill, with a date and the region, and a warning for another region.
+
 ### Testing GitOps from a branch
 
 Argo CD follows `gitops.revision` (normally `main`). For the test: push a branch, `revision = "<branch>"`, platform
@@ -1176,8 +1205,9 @@ platform apply would undo them. The steps are in `k8s/apps/README.md` ("Testing 
 - **The AI cost summary:** the Anthropic use case form, then `./scripts/cost-guardian.sh test`.
 - **The teardown safety net** for stuck Applications ran only as code; the next run with GitOps shows it in the log
   (it should print nothing).
-- **The cost estimate:** Cost Explorer by usage type for 2026-12-17 (quantities → unit prices, cross-checked with the
-  Pricing API and `ec2 describe-spot-price-history`), then a toggle-aware estimate instead of `COST_PER_HOUR_USD`.
+- **Observability without GitOps:** the first project's setting; `cost-estimate.sh` assumes one Karpenter node.
+- **An S3 gateway endpoint** (free): the ECR image layers (EKS add-ons) come from S3, so they would not go through the
+  NAT. Measure the NAT bytes of a build with and without it.
 
 ## Next: the first project
 

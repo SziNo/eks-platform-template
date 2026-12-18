@@ -11,10 +11,6 @@
 # ==========================================================================================
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-# Cost per hour of the running environment (USD, eu-west-1), from the real bill of live test 1 (Cost Explorer):
-# 0.60 USD for 1.3 hours, two thirds of it the 3 NAT gateways. Karpenter nodes and the optional stacks add to it.
-COST_PER_HOUR_USD="0.5"
-
 BOOTSTRAP="$TF_DIR/bootstrap"
 INFRA="$TF_DIR/infra"
 PLATFORM="$TF_DIR/platform"
@@ -103,10 +99,8 @@ fi
 # CI plans with an uploaded COPY of the infra tfvars: warn if the local file changed since then
 check_ci_tfvars_copy
 
-log "Cost"
-if [ -n "$COST_PER_HOUR_USD" ]; then
-  info "about $COST_PER_HOUR_USD USD per hour while it runs"
-fi
+log "Cost (scripts/cost-estimate.sh: from the switches in the tfvars, prices of live test 2)"
+"$SCRIPT_DIR/cost-estimate.sh"
 if cost_guardian_installed; then
   info "cost guardian: installed (it mails you if the environment is left running)"
 else

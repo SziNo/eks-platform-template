@@ -2,8 +2,8 @@
 
 ## The problem
 
-An EKS test environment costs about 0.5 USD an hour (live test 1: 0.60 USD for 1.3 hours, two thirds of it the NAT
-gateways). Forgotten for a weekend, it is 25 USD; an interrupted teardown can leave NAT gateways or volumes running
+An EKS test environment costs about 0.3-0.5 USD an hour, depending on the switches (`./scripts/cost-estimate.sh`,
+measured in live test 2). Forgotten for a weekend, it is 15-25 USD; an interrupted teardown can leave NAT gateways or volumes running
 for weeks. The cost guardian is a safety net that warns **exactly when the environment is gone, or should be**. So it
 cannot live inside the environment: it is a separate root with its own life cycle, set up once and left running.
 

@@ -66,13 +66,41 @@ fi
   same name green.
 - **`--input -` with `<<<`:** the JSON goes in through stdin.
 
+## `cost-estimate.sh`: what the settings cost
+
+```bash
+./scripts/cost-estimate.sh                  # the platform as the tfvars describe it
+./scripts/cost-estimate.sh --app-nodes 2    # plus 2 Karpenter nodes for the project's own apps
+```
+
+```text
+    EKS control plane                                     0.100 USD/h
+    system nodes: 2 x t3.medium + disks                   0.097 USD/h
+    Gateway: NLB + 3 public IPv4 (one per zone)           0.040 USD/h
+    NAT gateways: 1 (+ their public IPv4)                 0.053 USD/h
+    Karpenter: 1 spot node(s) for observability           0.037 USD/h
+    observability volumes: 20 GB gp3                      0.002 USD/h
+    TOTAL while it runs                                   0.329 USD/h
+    left running for a day                                 7.91 USD
+    once per build: images via the NAT (4-9 GB)          0.19-0.43 USD
+```
+
+- **Reads the switches, asks nothing:** `az_count`, `single_nat_gateway`, `desired_size` from the infra tfvars;
+  `enable_karpenter`, `enable_observability`, `enable_gitops` and the volume sizes from the platform tfvars.
+- **The prices are constants**, each with its usage type, measured from the bill of live test 2 (cost / quantity).
+  The Pricing API was the alternative: it has no spot prices, is slower and needs an extra right.
+- **The decimals in `awk`:** bash knows only whole numbers. One `awk` program gets every value with `-v` and prints
+  the lines; `line()` adds each one to the total.
+- **The one-off line:** the NAT traffic of a build is not an hourly cost, so it is printed apart.
+- `apply-all.sh` runs it in step 0, before the question: the decision is made with the number in front of you.
+
 ## `apply-all.sh`: build everything
 
 ```text
 0. checks          tools · the three tfvars · same project / owner / region · my identity in the admin list (warn)
                    my IP in public_access_cidrs · the OIDC subject vs GitHub · free Elastic IPs · the CI tfvars copy
                    the EC2 Spot service-linked role (Karpenter + spot: missing → offer to create it)
-   cost            ~0.5 USD/hour · the cost guardian installed? (warn) · "Build the whole environment now?" [y/N]
+   cost            cost-estimate.sh (line by line) · the cost guardian installed? (warn) · "Build ... now?" [y/N]
 1. bootstrap       init · tf_apply (the state bucket)
    remote state    override removed (stop if a local state has resources) · backend.hcl written · init -reconfigure
 2. infra           tf_apply (~20 minutes) · cluster_name equal in infra and platform · kubeconfig · nodes Ready
