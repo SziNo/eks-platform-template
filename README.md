@@ -7,6 +7,23 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 > **Status:** the template code is complete: phases 0-9, the lifecycle scripts and the docs. Every phase ran live,
 > the optional observability and GitOps stacks in live test 2. See the roadmap below.
 
+## Projects built from this template
+
+| Project                                | What it adds on the platform                                                                 | Stack                                    | Status  |
+| -------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
+| `helpdesk-cloud-native`                | a ticketing app as containers: images pushed by CI (keyless), its database, observability on | TypeScript frontend, Django, PostgreSQL  | next    |
+| Internal knowledge base with AI search | search in the company's documents by meaning (embeddings), with a swappable AI provider      | FastAPI, React, PostgreSQL with pgvector | planned |
+
+Links follow when the repositories are public.
+
+## How it was built
+
+Step by step, together with Claude (Anthropic's AI assistant) in a chat, deliberately **not** with Claude Code: no
+agent wrote the repository for me. Every piece was planned and discussed first; then I put it in place, ran it,
+read the plans and the errors, and checked it, one part at a time, like a puzzle. The goal was to understand every
+line, not only to have it. Every decision with its alternatives is in [docs/notes.md](docs/notes.md), and every
+phase was tested on a real AWS account (twice end to end, with the bills).
+
 ## What the platform includes
 
 - **Infrastructure as Code:** Terraform with remote state in S3, split into separate roots and reusable modules
@@ -36,7 +53,7 @@ k8s/apps/          Your applications' Kubernetes manifests, one folder per app (
 .github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
 scripts/           The whole lifecycle: github-setup, cost-estimate, apply-all, github-ci-secrets, smoke-test, teardown,
                    cost-guardian
-docs/              Learning notes: the "why" behind the design
+docs/              Learning: the learning path (README), guides, notes, the permissions guide, check questions
 ```
 
 Three separate Terraform roots for the environment, applied in this order: `bootstrap` → `infra` → `platform`
@@ -518,10 +535,6 @@ on a small node, local Helm charts whose changes Terraform did not see, the AppP
 namespaces, and Argo CD 3's renamed deletion finalizer (applications stuck in "Deleting"). Details in
 [docs/notes.md](docs/notes.md), "Live test 2".
 
-## Projects built from this template
-
-- _Coming soon:_ the first project will be chosen once the template is finished.
-
 ## Security notes
 
 This repository is public by design. No secrets, state files or real variable values are committed:
@@ -531,4 +544,7 @@ credentials through OIDC. The CI roles trust only this repository, and each one 
 
 ## Learning notes
 
-The design decisions and the theory behind them are in [docs/notes.md](docs/notes.md).
+Start with [docs/README.md](docs/README.md): the learning path. What to read, in which order and how, from the
+foundations through every component to the live-test case studies, with check questions for every topic. The
+design decisions are in [docs/notes.md](docs/notes.md), the theory of permissions in
+[docs/eks-jogosultsagok.md](docs/eks-jogosultsagok.md) (Hungarian), the code explained in [docs/guides/](docs/guides/README.md).
