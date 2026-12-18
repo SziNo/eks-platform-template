@@ -1,5 +1,8 @@
 # Guides: how the platform works
 
+> New here? Start with the learning path, [docs/README.md](../README.md): it says how these guides fit together with
+> the notes, the permissions guide and the questions.
+
 Three documents, three questions:
 
 | Document                    | Answers                                                                                  | Language  |
