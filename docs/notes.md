@@ -1110,7 +1110,8 @@ Every problem below passed `validate`, `plan`, the linters, `helm template` and 
 ### Problem 3: a local chart's change planned "no changes"
 
 - **Cause:** the helm provider sees a local chart's change only through `Chart.yaml`'s `version`.
-- **Fix:** `chartHash` (the SHA-1 of the chart's files) in the values of `karpenter-nodes` and `gitops-apps`.
+- **Fix:** `chartHash` (the SHA-1 of the chart's files) in the values of `karpenter-nodes` and `gitops-apps`;
+  the third local chart, `platform-gateway`, got it later (found while writing guide 12: the same gap, not yet hit).
 - **Lesson:** a plan shows what the PROVIDER compares, not what changed on disk.
 
 ### Problem 4: every GitOps app failed: `resource :Namespace is not permitted in project project`
