@@ -34,7 +34,8 @@ terraform/
 apps/              Empty in the template: your application goes here
 k8s/apps/          Your applications' Kubernetes manifests, one folder per app (Argo CD deploys them: see its README)
 .github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
-scripts/           The whole lifecycle: github-setup, apply-all, github-ci-secrets, smoke-test, teardown, cost-guardian
+scripts/           The whole lifecycle: github-setup, cost-estimate, apply-all, github-ci-secrets, smoke-test, teardown,
+                   cost-guardian
 docs/              Learning notes: the "why" behind the design
 ```
 
@@ -49,6 +50,7 @@ For someone who has done it before. Every step is explained below.
 gh repo create <owner>/<new-repo> --public --template SziNo/eks-platform-template --clone && cd <new-repo>
 for root in bootstrap infra platform; do cp terraform/$root/terraform.tfvars.example terraform/$root/terraform.tfvars; done
 # fill in the three terraform.tfvars files (step 3)
+./scripts/cost-estimate.sh         # what these settings cost per hour (no AWS call)
 ./scripts/github-setup.sh          # repository settings, once per repo
 ./scripts/apply-all.sh             # build (asks before every apply; answer "y" to connect GitHub Actions)
 ./scripts/smoke-test.sh            # check
@@ -63,12 +65,32 @@ for root in bootstrap infra platform; do cp terraform/$root/terraform.tfvars.exa
 OIDC trust for GitHub, so the identity needs `AdministratorAccess` (or an equally wide SSO permission set). Do not
 use the root user: create an IAM user with MFA, or use IAM Identity Center (SSO).
 
-**Cost.** While it runs, the environment is billed by the hour: 3 NAT gateways, the EKS control plane, 2 system
-nodes, a Network Load Balancer, Karpenter nodes when used, a little CloudWatch and S3. Check the
-[AWS Pricing Calculator](https://calculator.aws/) for your region, and always finish with `./scripts/teardown.sh`.
-A short test (build, check, destroy) fits in about an hour; live test 1 cost about 0.60 USD for 1.3 hours (Cost
-Explorer), two thirds of it the 3 NAT gateways. Observability and GitOps add two small Karpenter nodes (spot) and two
-small gp3 volumes; live test 2 measured every part with all toggles on (2 h 19 min), a per-toggle estimate follows.
+**Cost.** While it runs, the environment is billed by the hour, and always finish with `./scripts/teardown.sh`.
+`./scripts/cost-estimate.sh` reads your tfvars and prints the estimate line by line (no AWS call; `apply-all.sh`
+shows it before it asks). The prices are eu-west-1, measured from the bill of live test 2 (Cost Explorer by usage
+type: 1.52 USD for 2 h 19 min, everything on):
+
+| Part                                            | USD per hour         | Depends on                                        |
+| ----------------------------------------------- | -------------------- | ------------------------------------------------- |
+| EKS control plane                               | 0.100                | always                                            |
+| 2 system nodes (t3.medium, on-demand) + disks   | 0.097                | always                                            |
+| Gateway: NLB + one public IPv4 per zone         | 0.040 (3 zones)      | always                                            |
+| NAT gateway + its public IPv4                   | 0.053 **each**       | `az_count`, or 1 with `single_nat_gateway = true` |
+| Karpenter                                       | 0 without a workload | `enable_karpenter`                                |
+| Observability: 1 spot node + 2 × 10 GB gp3      | ~0.039               | `enable_observability` (needs Karpenter)          |
+| GitOps: 1 spot node                             | ~0.037               | `enable_gitops` (needs Karpenter)                 |
+| Your apps' Karpenter nodes (`--app-nodes N`)    | ~0.037 each          | your workload                                     |
+| Once per build: images through the NAT (4-9 GB) | 0.19-0.43 (once)     | the number of images and node replacements        |
+
+| Setting                         | USD per hour | A day if forgotten |
+| ------------------------------- | ------------ | ------------------ |
+| everything on, 3 NAT gateways   | ~0.47        | ~11.3              |
+| observability, no GitOps, 1 NAT | ~0.33        | ~7.9               |
+| the base only, 1 NAT            | ~0.29        | ~7.0               |
+
+The NAT gateways are the biggest switch: one instead of three saves ~0.11 USD an hour (no zone redundancy, fine for
+a test). Other regions differ by a few percent; the spot price moves a little every hour. The cost guardian (step 9)
+mails you if an environment is left running.
 
 **Spot instances** need the account-wide service-linked role `AWSServiceRoleForEC2Spot` once. Without it Karpenter
 silently launches on-demand nodes only (more expensive). `apply-all.sh` checks it and offers to create it (free).
@@ -191,14 +213,14 @@ From now on `main` accepts changes only through pull requests: commit on a branc
 ./scripts/apply-all.sh
 ```
 
-| Phase          | What happens                                                                                                                                                                           | Time                               |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| checks         | tools, the three tfvars, same project, owner and region, your IP, your identity, free Elastic IPs for the NAT gateways, the CI copy of the tfvars; then the cost warning: `y` to go on | seconds                            |
-| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                                                                 | ~1 min                             |
-| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes                                        | ~20 min                            |
-| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                                                         | ~1 min                             |
-| platform       | LB controller, Karpenter, Envoy Gateway, gp3, observability and Argo CD if on: plan → `y` → apply; waits for the components                                                            | ~5-8 min (more with observability) |
-| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                                                                 |                                    |
+| Phase          | What happens                                                                                                                                                                      | Time                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| checks         | tools, the three tfvars, same project, owner and region, your IP, your identity, free Elastic IPs, the spot role, the CI copy of the tfvars; then the cost estimate: `y` to go on | seconds                            |
+| bootstrap      | the S3 bucket for the Terraform state: plan → `y` → apply. Then `backend.hcl` is written, the other roots switch to it                                                            | ~1 min                             |
+| infra          | VPC, EKS, the system node group, access entries, add-ons, ECR, the GitHub CI roles: plan → `y` → apply; kubectl configured, waits for the nodes                                   | ~20 min                            |
+| GitHub Actions | `y` connects the CI now (step 6), `n` skips it                                                                                                                                    | ~1 min                             |
+| platform       | LB controller, Karpenter, Envoy Gateway, gp3, observability and Argo CD if on: plan → `y` → apply; waits for the components                                                       | ~5-8 min (more with observability) |
+| summary        | nodes, pods that are not running (should be none), the Gateway address                                                                                                            |                                    |
 
 Read each plan before you type `y`: Enter alone means NO. If something fails, fix it and run the script again:
 what already exists is not created twice.
@@ -481,7 +503,7 @@ way it is before changing it.
 - [x] **Phase 9:** GitOps with Argo CD for the project's applications (optional, a toggle); tested live
 - [x] **Docs:** learning notes, the permissions study guide (Hungarian), a guide per technology, check questions
 - [x] **Live test 2:** metrics-server, observability and GitOps together, the open items of live test 1
-- [ ] **Cost estimate:** the hourly cost by toggle (NAT count, Karpenter, observability, GitOps), from the bill of live test 2
+- [x] **Cost estimate:** `cost-estimate.sh`, the hourly cost by toggle (NAT count, Karpenter, observability, GitOps), from the bill of live test 2
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,

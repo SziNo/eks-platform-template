@@ -1160,3 +1160,23 @@ secrets.
 The upload also stores the file's SHA-256 as a repository variable. `apply-all.sh` hashes the local file and compares.
 
 </details>
+
+**14.10 (build)** Live test 2 cost 1.52 USD. The NAT gateway hours were 0.43 USD of it, the NAT traffic another
+0.44 USD. Where did the traffic come from, and why does `cost-estimate.sh` print it apart from the hourly cost?
+
+<details><summary>Answer</summary>
+
+From the container images: every pod's image comes from the internet through a NAT gateway, again after every node
+replacement. It is paid per GB, once per build, not per hour: added to the hourly total it would make a long run look
+too expensive and a short one too cheap.
+
+</details>
+
+**14.11 (build)** One NAT gateway instead of three: what does it save, and what does it cost?
+
+<details><summary>Answer</summary>
+
+~0.11 USD an hour (0.048 for the gateway + 0.005 for its public IPv4, twice). The price: the private subnets of the
+other zones lose their internet access if that one zone fails. Fine for a test environment, not for production.
+
+</details>
