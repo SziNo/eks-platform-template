@@ -56,11 +56,12 @@ Before the platform itself, the concepts everything else is built on. If they ar
 
 ## Stage 1: the big picture
 
-| Read                                                                               | What you get                                       |
-| ---------------------------------------------------------------------------------- | -------------------------------------------------- |
-| [README.md](../README.md): "What the platform includes", "Repository structure"    | what is in the box                                 |
-| [guides/infrastructure/00-big-picture.md](guides/infrastructure/00-big-picture.md) | the four Terraform roots, their order, their links |
-| notes: "Phase 0" ("A template repository", "Separate Terraform roots")             | why four roots and not one                         |
+| Read                                                                                                         | What you get                                                                                     |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| [README.md](../README.md): "What the platform includes", "Repository structure"                              | what is in the box                                                                               |
+| [guides/infrastructure/00-big-picture.md](guides/infrastructure/00-big-picture.md)                           | the four Terraform roots, their order, their links                                               |
+| notes: "Phase 0" ("A template repository", "Separate Terraform roots")                                       | why four roots and not one                                                                       |
+| [guides/infrastructure/12-helm-kustomize-terraform.md](guides/infrastructure/12-helm-kustomize-terraform.md) | the tools that install everything on the cluster: Helm, Kustomize, and why Terraform drives Helm |
 
 **Check yourself:** why can the `platform` root not be in the same Terraform root as `infra`? (Questions, topic 1.)
 

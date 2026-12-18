@@ -26,27 +26,28 @@ read the other guides. The CI/CD and the scripts guides assume you know what the
 
 ## The guides
 
-| Folder            | Guide                                                                         | Covers                                                                     |
-| ----------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `infrastructure/` | [00-big-picture.md](infrastructure/00-big-picture.md)                         | the four roots, the order, what depends on what                            |
-|                   | [01-bootstrap-state.md](infrastructure/01-bootstrap-state.md)                 | the state bucket, the S3 backend, locking, the local override              |
-|                   | [02-network.md](infrastructure/02-network.md)                                 | VPC, subnets, NAT gateways, the tags controllers look for                  |
-|                   | [03-eks-cluster.md](infrastructure/03-eks-cluster.md)                         | the cluster, the system node group, the `node-role` module, access entries |
-|                   | [04-addons-pod-identity.md](infrastructure/04-addons-pod-identity.md)         | EKS addons, their order, the `pod-identity-role` module                    |
-|                   | [05-ecr-github-oidc.md](infrastructure/05-ecr-github-oidc.md)                 | ECR repositories, the three CI roles, trust vs permission                  |
-|                   | [06-lb-controller.md](infrastructure/06-lb-controller.md)                     | the official policy, tag conditions, how a load balancer is born           |
-|                   | [07-karpenter.md](infrastructure/07-karpenter.md)                             | node role, interruption queue, six policies, EC2NodeClass and NodePool     |
-|                   | [08-gateway-storage-metrics.md](infrastructure/08-gateway-storage-metrics.md) | Envoy Gateway, the gp3 StorageClass, metrics-server                        |
-|                   | [09-observability.md](infrastructure/09-observability.md)                     | Prometheus, Grafana, Loki, Alloy                                           |
-|                   | [10-gitops-argocd.md](infrastructure/10-gitops-argocd.md)                     | Argo CD, the AppProject, the ApplicationSet                                |
-|                   | [11-cost-guardian.md](infrastructure/11-cost-guardian.md)                     | budget, anomaly detection, the leftover check, the AI summary              |
-| `ci-cd/`          | [01-how-to-think.md](ci-cd/01-how-to-think.md)                                | how to design CI/CD for infrastructure and for an application              |
-|                   | [02-the-workflows.md](ci-cd/02-the-workflows.md)                              | the workflows of this repo and how they work together                      |
-|                   | [03-worked-example.md](ci-cd/03-worked-example.md)                            | from zero: an ECR module and its GitHub Actions workflow                   |
-|                   | [04-push-vs-gitops.md](ci-cd/04-push-vs-gitops.md)                            | deploying an app: GitHub Actions (push) or Argo CD (pull), with examples   |
-| `scripts/`        | [01-bash-and-common.md](scripts/01-bash-and-common.md)                        | the bash used in the scripts, every helper of `lib/common.sh`              |
-|                   | [02-the-scripts.md](scripts/02-the-scripts.md)                                | each script: what it does, in which order, and why                         |
-| `questions/`      | [check-questions.md](questions/check-questions.md)                            | questions per topic, the answers folded                                    |
+| Folder            | Guide                                                                           | Covers                                                                     |
+| ----------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `infrastructure/` | [00-big-picture.md](infrastructure/00-big-picture.md)                           | the four roots, the order, what depends on what                            |
+|                   | [01-bootstrap-state.md](infrastructure/01-bootstrap-state.md)                   | the state bucket, the S3 backend, locking, the local override              |
+|                   | [02-network.md](infrastructure/02-network.md)                                   | VPC, subnets, NAT gateways, the tags controllers look for                  |
+|                   | [03-eks-cluster.md](infrastructure/03-eks-cluster.md)                           | the cluster, the system node group, the `node-role` module, access entries |
+|                   | [04-addons-pod-identity.md](infrastructure/04-addons-pod-identity.md)           | EKS addons, their order, the `pod-identity-role` module                    |
+|                   | [05-ecr-github-oidc.md](infrastructure/05-ecr-github-oidc.md)                   | ECR repositories, the three CI roles, trust vs permission                  |
+|                   | [06-lb-controller.md](infrastructure/06-lb-controller.md)                       | the official policy, tag conditions, how a load balancer is born           |
+|                   | [07-karpenter.md](infrastructure/07-karpenter.md)                               | node role, interruption queue, six policies, EC2NodeClass and NodePool     |
+|                   | [08-gateway-storage-metrics.md](infrastructure/08-gateway-storage-metrics.md)   | Envoy Gateway, the gp3 StorageClass, metrics-server                        |
+|                   | [09-observability.md](infrastructure/09-observability.md)                       | Prometheus, Grafana, Loki, Alloy                                           |
+|                   | [10-gitops-argocd.md](infrastructure/10-gitops-argocd.md)                       | Argo CD, the AppProject, the ApplicationSet                                |
+|                   | [11-cost-guardian.md](infrastructure/11-cost-guardian.md)                       | budget, anomaly detection, the leftover check, the AI summary              |
+|                   | [12-helm-kustomize-terraform.md](infrastructure/12-helm-kustomize-terraform.md) | Helm, Kustomize, and why Terraform installs the charts                     |
+| `ci-cd/`          | [01-how-to-think.md](ci-cd/01-how-to-think.md)                                  | how to design CI/CD for infrastructure and for an application              |
+|                   | [02-the-workflows.md](ci-cd/02-the-workflows.md)                                | the workflows of this repo and how they work together                      |
+|                   | [03-worked-example.md](ci-cd/03-worked-example.md)                              | from zero: an ECR module and its GitHub Actions workflow                   |
+|                   | [04-push-vs-gitops.md](ci-cd/04-push-vs-gitops.md)                              | deploying an app: GitHub Actions (push) or Argo CD (pull), with examples   |
+| `scripts/`        | [01-bash-and-common.md](scripts/01-bash-and-common.md)                          | the bash used in the scripts, every helper of `lib/common.sh`              |
+|                   | [02-the-scripts.md](scripts/02-the-scripts.md)                                  | each script: what it does, in which order, and why                         |
+| `questions/`      | [check-questions.md](questions/check-questions.md)                              | questions per topic, the answers folded                                    |
 
 ## How every infrastructure guide is built
 

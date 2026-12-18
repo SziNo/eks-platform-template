@@ -27,13 +27,21 @@ resource "helm_release" "envoy_gateway" {
 # Envoy Gateway runs it in its own, envoy-gateway-system (seen in the live test 2026-12-14). Find it with
 #   kubectl get deploy,svc -A -l gateway.envoyproxy.io/owning-gateway-name=public
 # A local chart, not kubernetes_manifest: the CRDs only exist after the release above (same reason as Karpenter).
+# chartHash: the helm provider sees a change of a LOCAL chart only through a new Chart.yaml version, so the hash of
+# its files goes into the values (live test 2, notes "Problem 3"; the same in modules/karpenter and modules/gitops).
+locals {
+  gateway_chart_dir  = "${path.module}/charts/platform-gateway"
+  gateway_chart_hash = sha1(join("", [for f in fileset(local.gateway_chart_dir, "**") : filesha1("${local.gateway_chart_dir}/${f}")]))
+}
+
 resource "helm_release" "platform_gateway" {
   name             = "platform-gateway"
-  chart            = "${path.module}/charts/platform-gateway"
+  chart            = local.gateway_chart_dir
   namespace        = "gateway" # the platform team's namespace: the Gateway lives here (its Envoy proxy does not)
   create_namespace = true
 
   values = [yamlencode({
+    chartHash   = local.gateway_chart_hash # unused by the templates: only to trigger an upgrade
     gatewayName = var.gateway.name
     scheme      = var.gateway.scheme
 
