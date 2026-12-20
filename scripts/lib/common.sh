@@ -4,6 +4,16 @@
 #   source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 # Loading it also turns on strict mode in the calling script.
 # ==========================================================================================
+
+# Scripts only, never your terminal: sourced there, strict mode would stay on in the shell, and the first failing
+# command would close the whole terminal (it happened in the helpdesk project's live test). For one helper by hand,
+# use a subshell: bash -c 'source scripts/lib/common.sh && tfvar_raw terraform/infra/terraform.tfvars az_count'
+if [[ $- == *i* ]]; then
+  printf 'scripts/lib/common.sh is for scripts, not an interactive shell. Use a subshell, e.g.\n' >&2
+  printf "  bash -c 'source scripts/lib/common.sh && tfvar_raw terraform/infra/terraform.tfvars az_count'\n" >&2
+  return 1
+fi
+
 set -euo pipefail # stop at the first error, unset variable or failing pipe: never half-done silently
 
 REPO_ROOT=$(git rev-parse --show-toplevel)

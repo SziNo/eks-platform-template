@@ -250,7 +250,9 @@ info "Before a local plan: terraform init -reconfigure (in terraform/infra or te
 log "10. What still costs money in $region"
 leftovers=0
 report() { # report <what> <ids>
-  [ -z "$2" ] && return 0
+  # Empty, or "None": the AWS CLI's text output for a query that found nothing (a list that is absent). Both mean
+  # "nothing left" (the helpdesk project's live test warned about "None").
+  if [ -z "$2" ] || [ "$2" = "None" ]; then return 0; fi
   warn "$1 still there: $2"
   leftovers=1
 }
