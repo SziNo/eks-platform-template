@@ -1,0 +1,39 @@
+# The HorizontalPodAutoscaler: between 2 and 6 pods, aiming at 70 % of the CPU request on average.
+# It reads the CPU from metrics-server (always on in this platform); a pod it adds that fits nowhere stays Pending,
+# and that is Karpenter's signal to start a node. Pods: the HPA. Nodes: Karpenter.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: example
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: example
+  # 2, not 1: one pod is no availability (a spot interruption, a rollout, a node drain). The PDB keeps one of them.
+  minReplicas: 2
+  # The ceiling: a bug or an attack cannot ask for unlimited pods. The NodePool's `limits` is the ceiling for nodes.
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70 # percent of the REQUEST (250m), averaged over the pods
+  behavior:
+    # Up fast: a pod at most every 30 s doubled, so a spike is answered in a minute or two.
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+    # Down slowly: the highest recommendation of the last 5 minutes wins, and one pod at a time. Without this, a
+    # load that comes and goes makes the count flap (pods and Karpenter nodes started and stopped again and again).
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60

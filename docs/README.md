@@ -69,19 +69,23 @@ Before the platform itself, the concepts everything else is built on. If they ar
 
 In this order: each topic builds on the ones before it. Use the cycle above for every row.
 
-| #   | Topic                     | Guide                                                                              | md (theory)    | notes (decisions, findings)                                                                                          | Questions |
-| --- | ------------------------- | ---------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- | --------- |
-| 1   | State and the backend     | [01](guides/infrastructure/01-bootstrap-state.md)                                  | –              | "The bootstrap root", "The S3 backend"                                                                               | 1, 2      |
-| 2   | Network                   | [02](guides/infrastructure/02-network.md)                                          | 13.1           | "Phase 1: Network"                                                                                                   | 3         |
-| 3   | Cluster, nodes, access    | [03](guides/infrastructure/03-eks-cluster.md)                                      | 7, 8           | "Phase 2", "`node-role`", Live test 1 problem 4                                                                      | 4         |
-| 4   | Addons and Pod Identity   | [04](guides/infrastructure/04-addons-pod-identity.md)                              | 9              | "Phase 3", "`pod-identity-role`"                                                                                     | 5         |
-| 5   | ECR and GitHub OIDC       | [05](guides/infrastructure/05-ecr-github-oidc.md)                                  | 10             | "Phase 4", Live test 1 problem 1                                                                                     | 6         |
-| 6   | Load balancers            | [06](guides/infrastructure/06-lb-controller.md)                                    | 4.5, 13.5      | "AWS Load Balancer Controller", Live test 1 problem 3                                                                | 7         |
-| 7   | Karpenter                 | [07](guides/infrastructure/07-karpenter.md)                                        | 4.6, 8.3, 13.4 | "Karpenter: own code", Live test 2 problems 1-3                                                                      | 8         |
-| 8   | Gateway, storage, metrics | [08](guides/infrastructure/08-gateway-storage-metrics.md)                          | 13.5, 13.6     | "Gateway API", "Default gp3 StorageClass", "The order of the next phases, and metrics-server", Live test 1 problem 2 | 9         |
-| 9   | Observability             | [09](guides/infrastructure/09-observability.md)                                    | 19             | "Phase 8", Live test 2 problem 2                                                                                     | 10        |
-| 10  | GitOps                    | [10](guides/infrastructure/10-gitops-argocd.md), [k8s/apps](../k8s/apps/README.md) | 20, 21         | "Phase 9", Live test 2 problems 4-5, "Testing GitOps from a branch"                                                  | 11        |
-| 11  | Cost guardian and cost    | [11](guides/infrastructure/11-cost-guardian.md)                                    | 16, 18         | "Phase 7", "A shared AWS account", "The bill"                                                                        | 12        |
+| #   | Topic                     | Guide                                                                                       | md (theory)    | notes (decisions, findings)                                                                                          | Questions |
+| --- | ------------------------- | ------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- | --------- |
+| 1   | State and the backend     | [01](guides/infrastructure/01-bootstrap-state.md)                                           | –              | "The bootstrap root", "The S3 backend"                                                                               | 1, 2      |
+| 2   | Network                   | [02](guides/infrastructure/02-network.md)                                                   | 13.1           | "Phase 1: Network"                                                                                                   | 3         |
+| 3   | Cluster, nodes, access    | [03](guides/infrastructure/03-eks-cluster.md)                                               | 7, 8           | "Phase 2", "`node-role`", Live test 1 problem 4                                                                      | 4         |
+| 4   | Addons and Pod Identity   | [04](guides/infrastructure/04-addons-pod-identity.md)                                       | 9              | "Phase 3", "`pod-identity-role`"                                                                                     | 5         |
+| 5   | ECR and GitHub OIDC       | [05](guides/infrastructure/05-ecr-github-oidc.md)                                           | 10             | "Phase 4", Live test 1 problem 1                                                                                     | 6         |
+| 6   | Load balancers            | [06](guides/infrastructure/06-lb-controller.md)                                             | 4.5, 13.5      | "AWS Load Balancer Controller", Live test 1 problem 3                                                                | 7         |
+| 7   | Karpenter                 | [07](guides/infrastructure/07-karpenter.md)                                                 | 4.6, 8.3, 13.4 | "Karpenter: own code", Live test 2 problems 1-3                                                                      | 8         |
+| 8   | Gateway, storage, metrics | [08](guides/infrastructure/08-gateway-storage-metrics.md)                                   | 13.5, 13.6     | "Gateway API", "Default gp3 StorageClass", "The order of the next phases, and metrics-server", Live test 1 problem 2 | 9         |
+| 9   | Observability             | [09](guides/infrastructure/09-observability.md)                                             | 19             | "Phase 8", Live test 2 problem 2                                                                                     | 10        |
+| 10  | GitOps                    | [10](guides/infrastructure/10-gitops-argocd.md), [k8s/apps](../k8s/apps/README.md)          | 20, 21         | "Phase 9", Live test 2 problems 4-5, "Testing GitOps from a branch"                                                  | 11        |
+| 11  | Cost guardian and cost    | [11](guides/infrastructure/11-cost-guardian.md)                                             | 16, 18         | "Phase 7", "A shared AWS account", "The bill"                                                                        | 12        |
+| 12  | Scaling                   | [13](guides/infrastructure/13-scaling.md), [k8s/examples/scaling](../k8s/examples/scaling/) | –              | "The first project" (two pods on one spot node)                                                                      | 15        |
+
+Topic 12 builds on 7 (Karpenter) and 8 (metrics-server): the HPA scales the pods, Karpenter the nodes, and the
+alternatives (Cluster Autoscaler, EKS Auto Mode, Fargate, a fixed node group) are compared there.
 
 Two shared modules appear everywhere: `node-role` is explained in guide 03, `pod-identity-role` in guide 04. Learn
 them well there; every later guide calls them.
@@ -97,7 +101,9 @@ Reading is half of it. Build the environment once, from your own repo, following
 2. `./scripts/apply-all.sh`: read every plan before you answer `y`. Count what is created, and find it in the guides.
 3. `./scripts/smoke-test.sh`: then the guides' "Check it" commands, topic by topic.
 4. Break something on purpose (one thing at a time), find it with the "When it fails" tables, fix it.
-5. `./scripts/teardown.sh`: read its output; every step is explained in the scripts guide.
+5. Optional, with an app deployed: the load test of guide 13 ("Check it"). Watch the HPA add pods and Karpenter add
+   a node, then both go back.
+6. `./scripts/teardown.sh`: read its output; every step is explained in the scripts guide.
 
 The cost guardian (`./scripts/cost-guardian.sh apply`, README step 9) mails you if you forget the last step.
 
@@ -105,8 +111,8 @@ The cost guardian (`./scripts/cost-guardian.sh apply`, README step 9) mails you 
 
 | #   | Topic   | Guide                                                                                                            | md   | notes                                     | Questions |
 | --- | ------- | ---------------------------------------------------------------------------------------------------------------- | ---- | ----------------------------------------- | --------- |
-| 12  | CI/CD   | [ci-cd 01 → 04](guides/ci-cd/01-how-to-think.md) (how to think, the workflows, a worked example, push vs GitOps) | 10.2 | "Phase 6: CI/CD with GitHub Actions"      | 13        |
-| 13  | Scripts | [scripts 01 → 02](guides/scripts/01-bash-and-common.md) (the bash, every script)                                 | –    | "Lifecycle scripts", "The teardown order" | 14        |
+| 13  | CI/CD   | [ci-cd 01 → 04](guides/ci-cd/01-how-to-think.md) (how to think, the workflows, a worked example, push vs GitOps) | 10.2 | "Phase 6: CI/CD with GitHub Actions"      | 13        |
+| 14  | Scripts | [scripts 01 → 02](guides/scripts/01-bash-and-common.md) (the bash, every script)                                 | –    | "Lifecycle scripts", "The teardown order" | 14        |
 
 CI/CD comes after the platform on purpose: a pipeline is only clear when you know what it builds.
 
@@ -137,5 +143,6 @@ When the platform is clear, the rest of the md widens it to real projects:
   the answers. The **(build)** ones came up while the platform was built: they are the realistic ones.
 - Prepare three short stories from the live tests (symptom → how you narrowed it down → fix → lesson).
 - Be able to explain, in two minutes each: Pod Identity vs IRSA (md 9.4), access entries vs `aws-auth` (md 7.5),
-  how Karpenter picks and replaces nodes (guide 07), push vs GitOps (guide ci-cd 04), keyless CI with OIDC (md 10).
+  how Karpenter picks and replaces nodes (guide 07), why an HPA and Karpenter need each other and what you would use
+  without Karpenter (guide 13), push vs GitOps (guide ci-cd 04), keyless CI with OIDC (md 10).
 - Know the numbers: what an hour costs, what costs the most (the NAT gateways), how to make it cheaper.

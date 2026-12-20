@@ -1,0 +1,19 @@
+# An EXAMPLE, applied by nothing: copy this folder into k8s/apps/<app>/ (or your project's manifests folder) and
+# change the names, the image and the numbers. Guide: docs/guides/infrastructure/13-scaling.md.
+# CI renders it and checks it against the Kubernetes schemas (terraform-pr.yml, job helm-charts), so it cannot
+# silently go out of date.
+# Not under k8s/apps/: Argo CD's ApplicationSet deploys every folder there (enable_gitops).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# One label on every object, so `kubectl get all -l app.kubernetes.io/part-of=example` finds them.
+# Not on the selectors: a Deployment's selector cannot be changed later.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: example
+    includeSelectors: false
+
+resources:
+  - deployment.yaml
+  - hpa.yaml
+  - pdb.yaml

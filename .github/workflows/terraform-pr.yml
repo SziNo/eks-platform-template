@@ -54,12 +54,21 @@ jobs:
           done
 
   # ---------- Our own Helm charts (Karpenter NodePool, Gateway, Argo CD objects): rendered without a cluster ----------
+  # The Kubernetes YAML the template ships: our Helm charts, and the examples under k8s/examples/.
+  # One job (and one required check) for both: a new job would need a change in the ruleset of every repo.
   helm-charts:
     name: helm-charts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      # kubeconform: a single binary at a pinned version, checked against its SHA-256 (not tracked by Dependabot:
+      # update both values together, by hand).
+      KUBECONFORM_VERSION: v0.7.0
+      KUBECONFORM_SHA256: c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3
+      # The schemas of the cluster's Kubernetes version (infra tfvars: kubernetes_version)
+      KUBERNETES_VERSION: 1.37.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +99,25 @@ jobs:
                 echo "::endgroup::"
               done
             done
+
+      - name: install kubeconform (pinned, checksum checked)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubeconform.tgz" \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/kubeconform.tgz" -C "$RUNNER_TEMP" kubeconform
+
+      # Every folder under k8s/examples/ is a Kustomize folder: rendered (kubectl is on GitHub's image) and checked
+      # against the schemas, so an example cannot silently stop working with the cluster's version.
+      - name: k8s examples (kustomize + kubeconform)
+        run: |
+          shopt -s nullglob
+          for dir in k8s/examples/*/; do
+            echo "::group::$dir"
+            kubectl kustomize "$dir" | "$RUNNER_TEMP/kubeconform" -strict -summary -output pretty \
+              -kubernetes-version "$KUBERNETES_VERSION" -schema-location default
+            echo "::endgroup::"
+          done
 
   # ---------- The workflows themselves: syntax (actionlint) and security (zizmor) ----------
   workflow-lint:

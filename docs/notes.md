@@ -1238,6 +1238,17 @@ NLB's DNS name has no `internal-` prefix: the scheme is read from the Service's 
 name), Karpenter handled a real spot interruption by itself (the interruption queue, two new nodes), and the teardown
 left nothing (21 minutes, every service asked directly afterwards).
 
+## Scaling: a guide and an example, not a module
+
+The first project raised the question: is an HPA part of a good platform, and what if Karpenter is off?
+
+| Decision                      | Chosen                                                                                                          | Rejected, and why                                                                                                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Where the HPA lives           | in each app's manifests, from a copyable example (`k8s/examples/scaling/`)                                      | in the platform: only the app knows its numbers (min, max, the target), and an HPA of no app scales nothing                            |
+| The example's form            | a full, commented Kustomize folder (Deployment, HPA, PDB) that nothing applies                                  | an empty `hpa.yaml` placeholder: teaches nothing, and an empty file in a Kustomize list breaks the render                              |
+| Keeping it correct            | rendered and checked by kubeconform in the `helm-charts` job                                                    | a new CI job: a new required check, and every repository made from the template would need its ruleset changed                         |
+| The alternatives to Karpenter | compared in guide 13 (fixed node group, Cluster Autoscaler, Auto Mode, Fargate), with what each would need here | built as switches (`enable_cluster_autoscaler`): code that never runs is never tested; an untested switch is worse than a page of text |
+
 ## Next: the second project
 
 Feedback Insights: React, FastAPI, MySQL (RDS). A company's existing customer feedback, tagged by a Bedrock model

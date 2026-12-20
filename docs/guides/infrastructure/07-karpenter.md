@@ -401,3 +401,4 @@ diff <(grep -oE '"?Sid"?: *"?[A-Za-z0-9]+' /tmp/karpenter-cfn.yaml | grep -oE '[
 
 - `docs/notes.md`: "Phase 5" (Karpenter, local Helm charts, EC2NodeClass and NodePool), "The order of the next phases, and metrics-server".
 - `docs/eks-jogosultsagok.md`: 4.5 (tag conditions), 4.6 (`iam:PassRole`), 8.3 (node access entry), 8.5, 13.4 (Karpenter), 14.1.
+- Guide 13: how Karpenter and an HPA work together, and the alternatives to Karpenter (Cluster Autoscaler, EKS Auto Mode, Fargate, a fixed node group).

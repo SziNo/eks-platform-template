@@ -222,3 +222,4 @@ kubectl top nodes                                                         # valu
 
 - `docs/notes.md`: "Phase 5" (Gateway API, default gp3 StorageClass), "Live test 1" (problem 2), "The order of the next phases, and metrics-server".
 - `docs/eks-jogosultsagok.md`: 9.6 (addons, StorageClass), 11.1, 13.5 (Gateway API), 13.6 (roles with RBAC), 17.2.
+- Guide 13: the HPA that reads metrics-server, with a working example in `k8s/examples/scaling/`.
