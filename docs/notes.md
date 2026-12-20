@@ -1200,22 +1200,50 @@ platform apply would undo them. The steps are in `k8s/apps/README.md` ("Testing 
 
 ## Open items for the next live test
 
-- **The image push** (`ecr-push.yml`, the immutable subject): with the first project's app (the template has no app).
+Closed by the first project's live test (2026-12-20, [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native)):
+the image push through `ecr-push.yml` with the immutable subject (three pushes, all green), the AI cost summary
+(Claude Haiku 4.5 through the `eu.` inference profile, mail sent), and observability without GitOps (one Karpenter
+node for the stack, as `cost-estimate.sh` assumes).
+
+Still open:
+
 - **The `snapshot-controller` addon:** decide (VolumeSnapshots for backups, two small pods on the system nodes) or
   leave the EBS CSI log noise.
-- **The AI cost summary:** the Anthropic use case form, then `./scripts/cost-guardian.sh test`.
 - **The teardown safety net** for stuck Applications ran only as code; the next run with GitOps shows it in the log
-  (it should print nothing).
-- **Observability without GitOps:** the first project's setting; `cost-estimate.sh` assumes one Karpenter node.
+  (it should print nothing). The second project has GitOps on.
 - **An S3 gateway endpoint** (free): the ECR image layers (EKS add-ons) come from S3, so they would not go through the
   NAT. Measure the NAT bytes of a build with and without it.
 
-## Next: the first project
+## The first project: helpdesk-cloud-native
 
-`helpdesk-cloud-native`: the helpdesk app (TypeScript + Django + PostgreSQL) in a new repo made from this template
-(`project_name = "helpdesk"`): its images through `ecr-push.yml`, its manifests in `k8s/apps/`, deployed by Argo CD.
-Then an internal knowledge base with AI search (FastAPI + React + PostgreSQL with pgvector). The template README gets
-a "Projects built from this template" table at the top.
+Built on this template from 2026-12-07 to 2026-12-20 and tested live end to end: the frontend on S3 + CloudFront,
+the API through a CloudFront **VPC origin** to the platform's Gateway set to `internal`, RDS PostgreSQL, the External
+Secrets Operator, a push deploy through CodeBuild inside the VPC (the EKS API is closed to GitHub's runners), and a
+Grafana dashboard from the app's JSON logs. Its own notes: `docs/project-notes.md` in that repository.
+
+**What it gave back to the platform** (this pull request):
+
+| Found in the project's live test                                                                                        | The platform's change                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source scripts/lib/common.sh` in a terminal turned strict mode on there; the next failing command closed the terminal  | `common.sh` refuses an interactive shell (`$-` has `i`), with `return 1`: `exit` would close the very terminal                                                                        |
+| `CloudFront distributions still there: None` after a clean teardown                                                     | `None` is the AWS CLI's text for "nothing found": `teardown.sh`'s report treats it as empty                                                                                           |
+| `cost-estimate.sh` counted public IPv4 addresses for an internal NLB (0.010 USD/h too much)                             | it reads `gateway.scheme`: an internal NLB has none                                                                                                                                   |
+| both replicas of the backend on one spot node: an interruption left no pod for a few seconds, the PDB notwithstanding   | README tip: spread by node as a rule (`kubernetes.io/hostname`, `DoNotSchedule`)                                                                                                      |
+| the first deploy into an empty namespace failed: the migration Job used the app's ServiceAccount, applied only after it | README tip: a deploy must work into an empty namespace; a Job before the app gets its own ServiceAccount                                                                              |
+| the project carried a byte-for-byte copy of this `docs/` folder                                                         | README, "Building a project": a project keeps `project-notes.md` and `project-questions.md`, and links the platform's docs instead of copying them; a template merge brings them back |
+| a learning account must cost nothing when idle                                                                          | README step 9: the cost guardian on before the build, off after the teardown                                                                                                          |
+
+**The platform itself held:** every root applied without an error, the internal Gateway worked as designed (its
+NLB's DNS name has no `internal-` prefix: the scheme is read from the Service's annotation, never guessed from the
+name), Karpenter handled a real spot interruption by itself (the interruption queue, two new nodes), and the teardown
+left nothing (21 minutes, every service asked directly afterwards).
+
+## Next: the second project
+
+Feedback Insights: React, FastAPI, MySQL (RDS). A company's existing customer feedback, tagged by a Bedrock model
+(sentiment, topics, urgency) into plain columns and searched with SQL, not a chatbot. New on the platform: Bedrock
+from a pod with Pod Identity, background processing, an HPA with a load test (the HPA adds pods, Karpenter adds a
+node), and GitOps on.
 
 ---
 

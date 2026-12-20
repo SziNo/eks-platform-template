@@ -27,7 +27,7 @@ PRICE_EKS_HOUR=0.10         # EKS-Hours:perCluster
 PRICE_SYSTEM_NODE_HOUR=0.0456 # BoxUsage:t3.medium (the system node group, on-demand)
 PRICE_NAT_HOUR=0.048        # NatGateway-Hours (a started hour is billed in full)
 PRICE_NAT_GB=0.048          # NatGateway-Bytes
-PRICE_IPV4_HOUR=0.005       # PublicIPv4:InUseAddress: every NAT gateway, the NLB in every zone
+PRICE_IPV4_HOUR=0.005       # PublicIPv4:InUseAddress: every NAT gateway, a public NLB in every zone (not an internal one)
 PRICE_NLB_HOUR=0.0252       # LoadBalancerUsage (an idle NLB uses no LCUs)
 PRICE_GP3_GB_MONTH=0.088    # EBS:VolumeUsage.gp3
 PRICE_SPOT_NODE_HOUR=0.034  # SpotUsage: c5.large 0.040, t8i.medium 0.028 (what Karpenter picked)
@@ -51,6 +51,9 @@ karpenter=$(tfvar_raw "$PLATFORM_VARS" enable_karpenter)
 observability=$(tfvar_raw "$PLATFORM_VARS" enable_observability)
 gitops=$(tfvar_raw "$PLATFORM_VARS" enable_gitops)
 prometheus_gi=$(tfvar_raw "$PLATFORM_VARS" prometheus_volume_gi)
+# gateway.scheme: an internal NLB gets no public IPv4 (a project that reaches it through CloudFront's VPC origin)
+gateway_internal=false
+grep -Eq '^[[:space:]]*scheme[[:space:]]*=[[:space:]]*"internal"' "$PLATFORM_VARS" && gateway_internal=true
 loki_gi=$(tfvar_raw "$PLATFORM_VARS" loki_volume_gi)
 
 [ "$single_nat" = "true" ] && nat_count=1 || nat_count=${az_count:-3}
@@ -69,7 +72,7 @@ volumes_gi=0
 # ---------- The estimate ----------
 # Each line: label, USD per hour; awk does the decimals (bash has none)
 awk -v nodes="${system_nodes:-2}" -v zones="${az_count:-3}" -v nat="$nat_count" -v stack="$stack_nodes" -v apps="$app_nodes" \
-  -v vol="$volumes_gi" -v obs="$observability" -v gitops="$gitops" -v karpenter="$karpenter" \
+  -v vol="$volumes_gi" -v internal="$gateway_internal" -v obs="$observability" -v gitops="$gitops" -v karpenter="$karpenter" \
   -v eks="$PRICE_EKS_HOUR" -v sys="$PRICE_SYSTEM_NODE_HOUR" -v nath="$PRICE_NAT_HOUR" -v natgb="$PRICE_NAT_GB" \
   -v ip="$PRICE_IPV4_HOUR" -v nlb="$PRICE_NLB_HOUR" -v gp3="$PRICE_GP3_GB_MONTH" -v spot="$PRICE_SPOT_NODE_HOUR" \
   -v disk="$NODE_DISK_GB" -v month="$HOURS_PER_MONTH" -v build="$BUILD_NAT_GB" '
@@ -78,7 +81,8 @@ BEGIN {
   gb_hour = gp3 / month                     # one GB of gp3 for one hour
   line("EKS control plane", eks)
   line(sprintf("system nodes: %d x t3.medium + disks", nodes), nodes * (sys + disk * gb_hour))
-  line(sprintf("Gateway: NLB + %d public IPv4 (one per zone)", zones), nlb + zones * ip)
+  if (internal == "true") line("Gateway: internal NLB (no public IPv4)", nlb)
+  else line(sprintf("Gateway: NLB + %d public IPv4 (one per zone)", zones), nlb + zones * ip)
   line(sprintf("NAT gateways: %d (+ their public IPv4)", nat), nat * (nath + ip))
   if (karpenter == "true") {
     label = "Karpenter: no nodes without a workload"

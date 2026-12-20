@@ -9,12 +9,13 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 
 ## Projects built from this template
 
-| Project                                | What it adds on the platform                                                                 | Stack                                    | Status  |
-| -------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
-| `helpdesk-cloud-native`                | a ticketing app as containers: images pushed by CI (keyless), its database, observability on | TypeScript frontend, Django, PostgreSQL  | next    |
-| Internal knowledge base with AI search | search in the company's documents by meaning (embeddings), with a swappable AI provider      | FastAPI, React, PostgreSQL with pgvector | planned |
+| Project                                                                 | What it adds on the platform                                                                                                                                                                                                         | Stack                                  | Status                         |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- | ------------------------------ |
+| [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native) | a ticketing app: the frontend on S3 + CloudFront, the API through a CloudFront VPC origin to an **internal** Gateway, RDS, External Secrets, a push deploy through CodeBuild inside the VPC, a Grafana dashboard from the app's logs | React (TypeScript), Django, PostgreSQL | done, tested live (2026-12-20) |
+| Feedback Insights                                                       | a company's existing customer feedback, tagged by AI (sentiment, topics, urgency) and searchable with filters and trends, not a chatbot; Bedrock from a pod with Pod Identity, background processing, an HPA, GitOps on              | React, FastAPI, MySQL                  | planned                        |
 
-Links follow when the repositories are public.
+Each project keeps its own story in `docs/project-notes.md` (every step, decision and fix) and its check questions in
+`docs/project-questions.md`; the platform's learning material stays here.
 
 ## How it was built
 
@@ -321,12 +322,16 @@ Type the project name once, then it runs on its own (~20-25 minutes): GitHub CI 
 otherwise Argo CD would recreate what is deleted next), project namespaces (volumes, load balancers), Karpenter nodes,
 the Gateway (the LB controller deletes its load balancer and security groups), `platform` (with the observability
 volumes, if on), `infra`, the state bucket. At the end it checks what could still cost money (instances, volumes, NAT
-gateways, Elastic IPs, load balancers). Your local files stay ready for the next run.
+gateways, Elastic IPs, load balancers). Your local files stay ready for the next run. "The tagging API still lists N
+resources" right after it is normal: that API forgets deleted resources only after a while, and the checks above it
+ask each service directly.
 
-### 9. Cost guardian (optional, once)
+### 9. Cost guardian (optional)
 
 A safety net for the money that stays when the environment is gone: `terraform/account/`, outside `apply-all.sh`
-and `teardown.sh`.
+and `teardown.sh`. On a **learning account** where nothing should cost anything: apply it before step 5, run its
+test after step 8 (`clusters 0, billed_resources 0`), then `./scripts/cost-guardian.sh destroy`. On a long-lived
+account it can stay (a few cents a month).
 
 | Part              | What it does                                                                                                                        | Toggle                   |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
@@ -409,7 +414,11 @@ More in [docs/notes.md](docs/notes.md) (phase 6, "Useful commands").
 1. **Create the project repo and run steps 1-4 above.** The platform is the same for every project; only the
    values in the tfvars differ (`project_name`, `ecr_repositories`, ...).
 2. **Decide the stack and the AWS services** the app needs (database, buckets, queues, e-mail, ...). Write the
-   decisions down, like `docs/notes.md` does (alternatives and why).
+   decisions down from the first day in `docs/project-notes.md`: every step in order, each decision with its
+   alternatives, how it works, and at the end of every phase the files it added, whole, with their comments. Check
+   questions with answers go to `docs/project-questions.md`. The platform's docs (`docs/README.md`, `guides/`,
+   `notes.md`, `eks-jogosultsagok.md`) need not be copied: link them here instead, so they are kept up to date in one
+   place.
 3. **Application code** in `apps/<app>/`, one folder per container image, each with a `Dockerfile`.
    Add every `<app>` to `ecr_repositories`.
 4. **Image builds:** a caller workflow per app (below). The image tag is the git commit SHA.
@@ -478,6 +487,15 @@ The template contains only working code, no empty placeholder modules. This is w
 - **Image tags in manifests must exist:** the SHA of the commit where `apps/<app>/` last changed, not the SHA of a
   manifest-only commit (`ImagePullBackOff`).
 - **Resource requests on every container:** Karpenter sizes the nodes from them; without them pods are packed badly.
+- **Two replicas on two nodes:** Karpenter's nodes are spot, and AWS takes one back with a 2-minute warning. A
+  PodDisruptionBudget only helps while there is time: after 2 minutes the last pod is terminated by force. So spread
+  the replicas by node as a rule (`topologyKey: kubernetes.io/hostname`, `whenUnsatisfiable: DoNotSchedule`,
+  `matchLabelKeys: [pod-template-hash]`); Karpenter starts a second node for it. Found in the helpdesk's live test,
+  where both pods sat on the interrupted node.
+- **A deploy must work into an empty namespace:** every object a step uses must be made by that step or an earlier
+  one. A migration Job that runs before the app should have its own ServiceAccount in its own folder, not the app's:
+  on the first deploy the app's does not exist yet (the helpdesk's first deploy failed this way). A test on a cluster
+  where the app already ran hides such an order.
 - **Secrets of the app** (database password, API keys) never in git or in plain manifests: AWS Secrets Manager or
   SSM Parameter Store, read with the app's Pod Identity role, or the External Secrets Operator as a platform add-on.
 - **HTTPS and DNS** are not in the template (the Gateway listens on HTTP 80): add cert-manager (Let's Encrypt) or an
@@ -504,6 +522,10 @@ gh pr create --base main --title "chore: template update" --body "Changes from e
 Or pick single changes: `git cherry-pick <commit>`. Read [docs/notes.md](docs/notes.md) for why each piece is the
 way it is before changing it.
 
+A project that removed the platform's docs (step 2 of "Steps") gets them back with every `git merge`: run
+`git rm -r docs/guides docs/notes.md docs/eks-jogosultsagok.md` again before the commit, or bring changes in with
+`git cherry-pick` instead.
+
 ## Roadmap
 
 - [x] **Phase 0:** repository and Terraform remote state
@@ -521,6 +543,9 @@ way it is before changing it.
 - [x] **Docs:** learning notes, the permissions study guide (Hungarian), a guide per technology, check questions
 - [x] **Live test 2:** metrics-server, observability and GitOps together, the open items of live test 1
 - [x] **Cost estimate:** `cost-estimate.sh`, the hourly cost by toggle (NAT count, Karpenter, observability, GitOps), from the bill of live test 2
+- [x] **First project:** [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native), tested live (2026-12-20); its lessons came back as script fixes and README tips
+- [ ] **Learning guides:** scaling (the HPA and Karpenter; Cluster Autoscaler, EKS Auto Mode, fixed node groups as alternatives), moving to another AWS account
+- [ ] **Second project:** Feedback Insights (React, FastAPI, MySQL, Bedrock, an HPA, GitOps)
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,
