@@ -51,6 +51,7 @@ terraform/
                    ServiceAccount), node-role (IAM role of a group of nodes)
 apps/              Empty in the template: your application goes here
 k8s/apps/          Your applications' Kubernetes manifests, one folder per app (Argo CD deploys them: see its README)
+k8s/examples/      Working examples to copy, applied by nothing, checked by CI: scaling/ (a Deployment with an HPA)
 .github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
 scripts/           The whole lifecycle: github-setup, cost-estimate, apply-all, github-ci-secrets, smoke-test, teardown,
                    cost-guardian
@@ -469,16 +470,17 @@ By hand, from `main`: `gh workflow run ecr-push.yml -f app=backend`.
 
 The template contains only working code, no empty placeholder modules. This is where the new parts of a project usually go:
 
-| What you need                                                                          | Where                                                                                    | Notes                                                                                                                                                         |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Application source code and Dockerfile                                                 | `apps/<app>/`                                                                            | one ECR repository per image: add it to `ecr_repositories`                                                                                                    |
-| Kubernetes manifests (Deployment, Service, HTTPRoute)                                  | `k8s/apps/<app>/`                                                                        | one folder per app, the folder name is the namespace; Argo CD deploys it (`enable_gitops`), see [k8s/apps/README.md](k8s/apps/README.md)                      |
-| Project resources: database (RDS, DynamoDB), S3 buckets, queues, their security groups | a new root, e.g. `terraform/app/` (own state key)                                        | the choice depends on the project; a separate root keeps the platform untouched and lets you destroy the app part alone                                       |
-| AWS permissions for your pods                                                          | in that new root, calling `terraform/modules/pod-identity-role`                          | one role per ServiceAccount, with only the permissions that app needs                                                                                         |
-| Cluster access for a person or team                                                    | `terraform/infra/access.tf`                                                              | access entries: cluster admin or namespace scoped                                                                                                             |
-| Another in-cluster add-on (ExternalDNS, cert-manager, ...)                             | `terraform/platform/modules/<add-on>/`                                                   | same pattern as the LB controller: IAM via `pod-identity-role` + Helm                                                                                         |
-| Another group of nodes (GPU, ARM, Windows)                                             | usually a new Karpenter NodePool; a managed node group in `terraform/infra/modules/eks/` | a NodePool uses the existing Karpenter node role; a managed node group gets its own from `terraform/modules/node-role` (base policies + extra ones if needed) |
-| A module used by only one root                                                         | that root's `modules/` folder                                                            | move it to `terraform/modules/` only when a second root needs it                                                                                              |
+| What you need                                                                          | Where                                                                                    | Notes                                                                                                                                                            |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Application source code and Dockerfile                                                 | `apps/<app>/`                                                                            | one ECR repository per image: add it to `ecr_repositories`                                                                                                       |
+| Kubernetes manifests (Deployment, Service, HTTPRoute)                                  | `k8s/apps/<app>/`                                                                        | one folder per app, the folder name is the namespace; Argo CD deploys it (`enable_gitops`), see [k8s/apps/README.md](k8s/apps/README.md)                         |
+| Autoscaling of an app (HPA)                                                            | the app's manifests, from [k8s/examples/scaling/](k8s/examples/scaling/)                 | the platform gives metrics-server and Karpenter; the app adds the HPA with its own numbers, no `replicas` ([guide 13](docs/guides/infrastructure/13-scaling.md)) |
+| Project resources: database (RDS, DynamoDB), S3 buckets, queues, their security groups | a new root, e.g. `terraform/app/` (own state key)                                        | the choice depends on the project; a separate root keeps the platform untouched and lets you destroy the app part alone                                          |
+| AWS permissions for your pods                                                          | in that new root, calling `terraform/modules/pod-identity-role`                          | one role per ServiceAccount, with only the permissions that app needs                                                                                            |
+| Cluster access for a person or team                                                    | `terraform/infra/access.tf`                                                              | access entries: cluster admin or namespace scoped                                                                                                                |
+| Another in-cluster add-on (ExternalDNS, cert-manager, ...)                             | `terraform/platform/modules/<add-on>/`                                                   | same pattern as the LB controller: IAM via `pod-identity-role` + Helm                                                                                            |
+| Another group of nodes (GPU, ARM, Windows)                                             | usually a new Karpenter NodePool; a managed node group in `terraform/infra/modules/eks/` | a NodePool uses the existing Karpenter node role; a managed node group gets its own from `terraform/modules/node-role` (base policies + extra ones if needed)    |
+| A module used by only one root                                                         | that root's `modules/` folder                                                            | move it to `terraform/modules/` only when a second root needs it                                                                                                 |
 
 ### Tips
 
@@ -486,7 +488,12 @@ The template contains only working code, no empty placeholder modules. This is w
   a platform change (a new add-on, a new NodePool) is a decision for every app on it.
 - **Image tags in manifests must exist:** the SHA of the commit where `apps/<app>/` last changed, not the SHA of a
   manifest-only commit (`ImagePullBackOff`).
-- **Resource requests on every container:** Karpenter sizes the nodes from them; without them pods are packed badly.
+- **Resource requests on every container:** Karpenter sizes the nodes from them, and an HPA's percent is a percent
+  of them; without them pods are packed badly and the HPA never scales.
+- **Scaling is two levels:** the HPA adds pods, Karpenter adds nodes for them; one without the other does not scale.
+  With `enable_karpenter = false` the apps run on the fixed system nodes: remove `nodeSelector: node-role: apps` from
+  their manifests, and nothing adds nodes. The alternatives (Cluster Autoscaler, EKS Auto Mode, Fargate) and what
+  each would need here: [guide 13](docs/guides/infrastructure/13-scaling.md).
 - **Two replicas on two nodes:** Karpenter's nodes are spot, and AWS takes one back with a 2-minute warning. A
   PodDisruptionBudget only helps while there is time: after 2 minutes the last pod is terminated by force. So spread
   the replicas by node as a rule (`topologyKey: kubernetes.io/hostname`, `whenUnsatisfiable: DoNotSchedule`,
@@ -544,7 +551,8 @@ A project that removed the platform's docs (step 2 of "Steps") gets them back wi
 - [x] **Live test 2:** metrics-server, observability and GitOps together, the open items of live test 1
 - [x] **Cost estimate:** `cost-estimate.sh`, the hourly cost by toggle (NAT count, Karpenter, observability, GitOps), from the bill of live test 2
 - [x] **First project:** [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native), tested live (2026-12-20); its lessons came back as script fixes and README tips
-- [ ] **Learning guides:** scaling (the HPA and Karpenter; Cluster Autoscaler, EKS Auto Mode, fixed node groups as alternatives), moving to another AWS account
+- [x] **Scaling guide:** the HPA and Karpenter together, the alternatives without Karpenter (guide 13), a working HPA example in `k8s/examples/scaling/`, checked by CI
+- [ ] **Guide: moving to another AWS account**
 - [ ] **Second project:** Feedback Insights (React, FastAPI, MySQL, Bedrock, an HPA, GitOps)
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test

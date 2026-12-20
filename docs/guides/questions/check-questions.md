@@ -21,6 +21,7 @@ Each topic links its guide; the answers point to the code.
 12. [The cost guardian](#12-the-cost-guardian)
 13. [CI/CD](#13-cicd)
 14. [The scripts](#14-the-scripts)
+15. [Scaling](#15-scaling)
 
 ---
 
@@ -1178,5 +1179,85 @@ too expensive and a short one too cheap.
 
 ~0.11 USD an hour (0.048 for the gateway + 0.005 for its public IPv4, twice). The price: the private subnets of the
 other zones lose their internet access if that one zone fails. Fine for a test environment, not for production.
+
+</details>
+
+## 15. Scaling
+
+Guide: `infrastructure/13-scaling.md`
+
+**15.1 (build)** "With Karpenter there is no need for an HPA." True?
+
+<details><summary>Answer</summary>
+
+No: they work on two levels. The HPA changes the number of pods; Karpenter adds a node only when a pod is Pending.
+Without an HPA the pod count never changes, so Karpenter never gets a reason to add a node. Without Karpenter the
+HPA's new pods stay Pending when the fixed nodes are full.
+
+</details>
+
+**15.2** The HPA shows `TARGETS <unknown>/70%` and never scales. The two usual causes?
+
+<details><summary>Answer</summary>
+
+A container without a CPU request (the 70 % is a percent of the request, so there is nothing to divide by), or
+metrics-server not answering (`kubectl top pods`). Every container counts, a sidecar too.
+
+</details>
+
+**15.3** Why must `replicas` be left out of a Deployment that an HPA scales?
+
+<details><summary>Answer</summary>
+
+Every `kubectl apply` or Argo CD sync would write the manifest's number back, and the HPA would change it again: the
+count jumps at every deploy. And removing the field from a live Deployment that was applied with it sets it to 1 for
+a moment: `kubectl apply edit-last-applied` first.
+
+</details>
+
+**15.4** Four pods run at 105 % of their CPU request, the target is 70 %. How many pods does the HPA want?
+
+<details><summary>Answer</summary>
+
+`ceil(4 × 105 / 70) = ceil(6) = 6`, if `maxReplicas` allows it and the `behavior` lets it go that fast.
+
+</details>
+
+**15.5** Why does the example scale up fast but down slowly?
+
+<details><summary>Answer</summary>
+
+A spike must be answered at once; a drop may be a pause. Scaling down at once makes the count flap with a load that
+comes and goes, and with it Karpenter's nodes (started and stopped again, each with its own boot time and cost). The
+300 s window takes the highest recommendation of the last five minutes.
+
+</details>
+
+**15.6 (build)** `enable_karpenter = false`: what happens to an app whose pods have `nodeSelector: node-role: apps`?
+
+<details><summary>Answer</summary>
+
+They stay Pending for ever: only Karpenter's NodePool labels nodes `node-role: apps`; the system nodes are
+`node-role: system`. Without Karpenter the selector must go, the apps share the system nodes, and their number is
+fixed (`desired_size`): nothing scales the nodes.
+
+</details>
+
+**15.7 (build)** Karpenter, Cluster Autoscaler, EKS Auto Mode: one sentence each on when you would pick it.
+
+<details><summary>Answer</summary>
+
+Karpenter: changing loads and many pod shapes, cost first (any instance type, spot, consolidation). Cluster
+Autoscaler: a few known node shapes in managed node groups, or a team that already runs it. Auto Mode: a team that
+wants to run apps and let AWS run the nodes and the core add-ons, for a fee on every instance.
+
+</details>
+
+**15.8** Adding the Cluster Autoscaler to this template: which Terraform line is easy to forget, and why?
+
+<details><summary>Answer</summary>
+
+`lifecycle { ignore_changes = [scaling_config[0].desired_size] }` on the managed node group. The autoscaler changes
+the desired size; without the line every `terraform apply` sets it back to the tfvars' number.
 
 </details>

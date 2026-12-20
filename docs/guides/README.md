@@ -41,6 +41,7 @@ read the other guides. The CI/CD and the scripts guides assume you know what the
 |                   | [10-gitops-argocd.md](infrastructure/10-gitops-argocd.md)                       | Argo CD, the AppProject, the ApplicationSet                                |
 |                   | [11-cost-guardian.md](infrastructure/11-cost-guardian.md)                       | budget, anomaly detection, the leftover check, the AI summary              |
 |                   | [12-helm-kustomize-terraform.md](infrastructure/12-helm-kustomize-terraform.md) | Helm, Kustomize, and why Terraform installs the charts                     |
+|                   | [13-scaling.md](infrastructure/13-scaling.md)                                   | the HPA and Karpenter together; the alternatives without Karpenter         |
 | `ci-cd/`          | [01-how-to-think.md](ci-cd/01-how-to-think.md)                                  | how to design CI/CD for infrastructure and for an application              |
 |                   | [02-the-workflows.md](ci-cd/02-the-workflows.md)                                | the workflows of this repo and how they work together                      |
 |                   | [03-worked-example.md](ci-cd/03-worked-example.md)                              | from zero: an ECR module and its GitHub Actions workflow                   |

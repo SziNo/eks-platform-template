@@ -1,0 +1,11 @@
+# At least one pod stays during voluntary disruptions: a node drain, a Karpenter consolidation, an upgrade.
+# A spot interruption gives only 2 minutes: after that nothing waits. That is why the spread by node comes first.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: example
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: example
