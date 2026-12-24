@@ -103,7 +103,7 @@ variable "namespace_editors" {
 
 # ---------- ECR ----------
 variable "ecr_repositories" {
-  description = "ECR repositories, one per container image, e.g. [\"backend\", \"frontend\"]."
+  description = "ECR repositories, one per container image, e.g. [\"backend\", \"frontend\"]. [] = none (images elsewhere, e.g. GHCR): the ecr-push role then has no rights."
   type        = set(string)
 }
 

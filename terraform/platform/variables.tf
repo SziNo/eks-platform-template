@@ -123,12 +123,15 @@ variable "enable_gitops" {
 }
 
 variable "gitops" {
-  description = "Argo CD chart version, and the git repo, branch and folder it syncs the project's Application manifests from (used only if enable_gitops = true)."
+  description = "Argo CD chart version, the git repo, branch and folder it syncs the project's Application manifests from, and the project's own namespaces no app may deploy into (used only if enable_gitops = true)."
   type = object({
     argo_cd_chart_version = string
     repo_url              = string
     revision              = string
     path                  = string
+    # Namespaces a project adds outside the platform (e.g. "external-secrets", installed by the project's own
+    # Terraform): denied to every app like the platform's own. Optional: [] when left out.
+    extra_denied_namespaces = optional(list(string), [])
   })
 
   validation {

@@ -61,6 +61,7 @@ spec:
     spec:
       topologySpreadConstraints:
         - maxSkew: 1 # 3. a spread by node as a rule
+          minDomains: 2 # ... even when there is only one node yet
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
           labelSelector:
@@ -86,7 +87,11 @@ spec:
 3. **A spread by node.** The HPA's new pods should not all land on one node: one spot interruption would take them
    together. `DoNotSchedule` makes it a rule; if no node has room, the pod waits and Karpenter starts one.
    `matchLabelKeys: [pod-template-hash]` counts only the pods of the same version, so the old ones do not block a
-   rollout.
+   rollout. `maxSkew: 1` means **even**, not one pod per node: 6 pods on 2 nodes are 3 + 3.
+   **`minDomains: 2`:** the scheduler only counts the nodes that exist. With a single apps node, that node is also
+   the emptiest one, the skew stays 0, and every pod stacks on it: nothing waits, so Karpenter has no reason to start
+   a node. With `minDomains: 2` and fewer than 2 nodes the emptiest counts as 0: the second pod waits, and Karpenter
+   starts a second node. (Found while correcting the example after the second project; not yet seen in a live test.)
 
 No CPU **limit**, only a memory limit: a CPU limit throttles the container, and a throttled pod looks less busy than
 it is, so the HPA reacts later. Memory has no such effect, and its limit stops a leak before it takes the node.

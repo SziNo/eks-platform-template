@@ -9,10 +9,10 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 
 ## Projects built from this template
 
-| Project                                                                 | What it adds on the platform                                                                                                                                                                                                         | Stack                                  | Status                         |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- | ------------------------------ |
-| [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native) | a ticketing app: the frontend on S3 + CloudFront, the API through a CloudFront VPC origin to an **internal** Gateway, RDS, External Secrets, a push deploy through CodeBuild inside the VPC, a Grafana dashboard from the app's logs | React (TypeScript), Django, PostgreSQL | done, tested live (2026-12-20) |
-| Feedback Insights                                                       | a company's existing customer feedback, tagged by AI (sentiment, topics, urgency) and searchable with filters and trends, not a chatbot; Bedrock from a pod with Pod Identity, background processing, an HPA, GitOps on              | React, FastAPI, MySQL                  | planned                        |
+| Project                                                                                   | What it adds on the platform                                                                                                                                                                                                         | Stack                                  | Status                         |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- | ------------------------------ |
+| [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native)                   | a ticketing app: the frontend on S3 + CloudFront, the API through a CloudFront VPC origin to an **internal** Gateway, RDS, External Secrets, a push deploy through CodeBuild inside the VPC, a Grafana dashboard from the app's logs | React (TypeScript), Django, PostgreSQL | done, tested live (2026-12-20) |
+| [feedback-insights-cloud-native](https://github.com/SziNo/feedback-insights-cloud-native) | a company's existing customer feedback, tagged by AI (sentiment, topics, urgency) and searchable with filters and trends, not a chatbot; Bedrock from a pod with Pod Identity, background processing, an HPA, GitOps on              | React, FastAPI, MySQL                  | done, tested live (2026-12-23) |
 
 Each project keeps its own story in `docs/project-notes.md` (every step, decision and fix) and its check questions in
 `docs/project-questions.md`; the platform's learning material stays here.
@@ -195,7 +195,7 @@ Every value is explained in the `.example` files. The ones that are different fo
 | `github_oidc_subject_prefix`   | `terraform/infra/terraform.tfvars`    | YOUR new repo as GitHub writes it into its OIDC tokens: `gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq '.sub_claim_prefix // "repo:<owner>/<repo>"'`. New repos: `repo:owner@<id>/repo@<id>`. The CI roles trust only this repo (`apply-all.sh` checks it) |
 | `create_github_oidc_provider`  | `terraform/infra/terraform.tfvars`    | one GitHub OIDC provider per AWS account: `aws iam list-open-id-connect-providers`. Listed `token.actions.githubusercontent.com` → `false`, else `true`                                                                                                                      |
 | `state_bucket_name`            | `terraform/infra/terraform.tfvars`    | `<project_name>-tfstate-<account_id>-<region>`; account ID: `aws sts get-caller-identity --query Account --output text`                                                                                                                                                      |
-| `ecr_repositories`             | `terraform/infra/terraform.tfvars`    | one per container image, e.g. `["backend", "frontend"]`; a test run: `["app"]`                                                                                                                                                                                               |
+| `ecr_repositories`             | `terraform/infra/terraform.tfvars`    | one per container image, e.g. `["backend", "frontend"]`; a test run: `["app"]`; `[]` if the images live elsewhere (GHCR)                                                                                                                                                     |
 | `ecr_force_delete`             | `terraform/infra/terraform.tfvars`    | `true` for short-lived test environments (teardown deletes the images too)                                                                                                                                                                                                   |
 | `cluster_name`                 | `terraform/platform/terraform.tfvars` | `<project_name>-eks`                                                                                                                                                                                                                                                         |
 
@@ -421,7 +421,7 @@ More in [docs/notes.md](docs/notes.md) (phase 6, "Useful commands").
    `notes.md`, `eks-jogosultsagok.md`) need not be copied: link them here instead, so they are kept up to date in one
    place.
 3. **Application code** in `apps/<app>/`, one folder per container image, each with a `Dockerfile`.
-   Add every `<app>` to `ecr_repositories`.
+   Add every `<app>` to `ecr_repositories` (or set it to `[]` and push to GHCR, as the second project did).
 4. **Image builds:** a caller workflow per app (below). The image tag is the git commit SHA.
 5. **Project AWS resources** (database, buckets, queues, their security groups) in a **new root**, e.g.
    `terraform/app/`: copy the shape of `terraform/infra/` (`versions.tf` with `backend "s3"` and its own
@@ -552,8 +552,8 @@ A project that removed the platform's docs (step 2 of "Steps") gets them back wi
 - [x] **Cost estimate:** `cost-estimate.sh`, the hourly cost by toggle (NAT count, Karpenter, observability, GitOps), from the bill of live test 2
 - [x] **First project:** [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native), tested live (2026-12-20); its lessons came back as script fixes and README tips
 - [x] **Scaling guide:** the HPA and Karpenter together, the alternatives without Karpenter (guide 13), a working HPA example in `k8s/examples/scaling/`, checked by CI
+- [x] **Second project:** [feedback-insights-cloud-native](https://github.com/SziNo/feedback-insights-cloud-native) (React, FastAPI, MySQL, Bedrock, an HPA, GitOps), tested live (2026-12-23); its lessons came back as GitOps and CI changes (the sync retry, `restricted` namespaces, dashboards from git, pipefail)
 - [ ] **Guide: moving to another AWS account**
-- [ ] **Second project:** Feedback Insights (React, FastAPI, MySQL, Bedrock, an HPA, GitOps)
 
 **Live test 1 (2026-12-14):** the whole lifecycle ran in AWS: build, CI plan and apply with approval, smoke test
 (5/5), teardown. What it found was fixed the same day (pull requests #10-#12): GitHub's immutable OIDC subject,
@@ -581,3 +581,7 @@ Start with [docs/README.md](docs/README.md): the learning path. What to read, in
 foundations through every component to the live-test case studies, with check questions for every topic. The
 design decisions are in [docs/notes.md](docs/notes.md), the theory of permissions in
 [docs/eks-jogosultsagok.md](docs/eks-jogosultsagok.md) (Hungarian), the code explained in [docs/guides/](docs/guides/README.md).
+
+## License
+
+[MIT](LICENSE)

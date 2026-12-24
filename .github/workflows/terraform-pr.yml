@@ -62,6 +62,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    # `shell: bash` runs every step with -o pipefail: in `kubectl kustomize ... | kubeconform` a failing kustomize
+    # then fails the step. The default shell (bash -e, no pipefail) let it pass with an empty input: in the second
+    # project a missing file in k8s/apps went green (the RDS CA bundle that .gitignore had kept out of git).
+    defaults:
+      run:
+        shell: bash
     env:
       # kubeconform: a single binary at a pinned version, checked against its SHA-256 (not tracked by Dependabot:
       # update both values together, by hand).
@@ -69,6 +75,9 @@ jobs:
       KUBECONFORM_SHA256: c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3
       # The schemas of the cluster's Kubernetes version (infra tfvars: kubernetes_version)
       KUBERNETES_VERSION: 1.37.0
+      # The JSON schemas of CRDs (ExternalSecret, HTTPRoute) for kubeconform: the datreeio/CRDs-catalog, pinned to a
+      # commit (a moving branch could change what the check accepts). Update: gh api repos/datreeio/CRDs-catalog/commits/main --jq .sha
+      CRDS_CATALOG_REF: 949aa8790a8382b195262b7b0655f7c91989fb62
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,6 +125,20 @@ jobs:
             echo "::group::$dir"
             kubectl kustomize "$dir" | "$RUNNER_TEMP/kubeconform" -strict -summary -output pretty \
               -kubernetes-version "$KUBERNETES_VERSION" -schema-location default
+            echo "::endgroup::"
+          done
+
+      # A project's own manifests: what Argo CD deploys (k8s/apps) and one-off Jobs (k8s/jobs). Empty in the template
+      # (nullglob: no folder, no check). Their CRDs (ExternalSecret, HTTPRoute) are checked against the pinned
+      # catalog; a kind with no schema anywhere fails.
+      - name: k8s apps and jobs (kustomize + kubeconform)
+        run: |
+          shopt -s nullglob
+          for dir in k8s/apps/*/ k8s/jobs/*/; do
+            echo "::group::$dir"
+            kubectl kustomize "$dir" | "$RUNNER_TEMP/kubeconform" -strict -summary -output pretty \
+              -kubernetes-version "$KUBERNETES_VERSION" -schema-location default \
+              -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRDS_CATALOG_REF}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
             echo "::endgroup::"
           done
 

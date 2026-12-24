@@ -288,6 +288,8 @@ fi
 - **`-auto-approve` here, but not in `apply-all.sh`:** the one deliberate confirmation (the project name) covers the
   whole teardown; sitting next to a 20-minute run to press `y` ten times would add nothing.
 - **The `KEEP_NAMESPACES` list** must match `platform_namespaces` in `terraform/platform/modules/gitops/apps.tf`.
+  A project's own namespaces (`gitops.extra_denied_namespaces`, e.g. `external-secrets`) are added to it in the
+  project, when its teardown destroys them with its own Terraform.
 
 ## `cost-guardian.sh`: its own life cycle
 

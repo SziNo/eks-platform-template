@@ -97,6 +97,11 @@ concurrency:
 
 **Job 2, `helm-charts`:** every folder with a `Chart.yaml` under `terraform/` is linted and rendered with its
 `ci/*-values.yaml` (our charts get every value from Terraform, so CI needs test values; a chart without them fails).
+The same job renders the Kustomize folders with `kubectl kustomize` and checks them with kubeconform:
+`k8s/examples/*` always, and a project's `k8s/apps/*` and `k8s/jobs/*` (CRDs such as ExternalSecret and HTTPRoute from
+a pinned schema catalog). The job runs with `defaults.run.shell: bash`, which adds `-o pipefail`: GitHub's default
+shell has no pipefail, so in `kubectl kustomize ... | kubeconform` a failing kustomize gave kubeconform an empty
+input and the step went green (the second project: a file missing from git).
 
 **Job 3, `workflow-lint`:** `actionlint` (syntax, expressions, shellcheck of `run:` blocks; a Docker image pinned by
 digest) and `zizmor` (security: injection, unpinned actions, too wide permissions).

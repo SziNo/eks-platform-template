@@ -20,6 +20,11 @@ k8s/apps/
 - Plain Kubernetes manifests (or a `kustomization.yaml`), no Argo CD objects: the platform's ApplicationSet makes the
   Application, in the AppProject `project` (`terraform/platform/modules/gitops/charts/gitops-apps`).
 - A change by hand (`kubectl edit`, `kubectl scale`) is changed back: git is the source of truth.
+- A failed sync is tried again for about 20 minutes (the ApplicationSet's `retry`): an app whose first sync waits on
+  something Terraform is still building (a database, a secret) heals by itself. After that only a new commit or a
+  sync by hand helps (the UI's Sync button).
+- CI checks every folder here (and `k8s/jobs/*`) with `kubectl kustomize` + kubeconform (`terraform-pr.yml`,
+  `helm-charts` job).
 
 ## The rules (the AppProject enforces them)
 
@@ -28,8 +33,11 @@ k8s/apps/
 | No `namespace:` in the manifests (or the folder's name)                                        | the namespace is the folder's name; Argo CD creates it     |
 | No cluster-wide objects (`ClusterRole`, CRDs, ...) and no `Namespace` manifests                | they belong to the platform; Argo CD creates the namespace |
 | Folder names: not a platform namespace (`kube-system`, `gateway`, `monitoring`, `argocd`, ...) | the AppProject denies them                                 |
+| Folder names: not the project's own namespaces either (`gitops.extra_denied_namespaces`)       | e.g. `external-secrets`: the operator's namespace          |
+| Pods that run as non-root, with no privilege escalation, no capabilities and a seccomp profile | the namespace enforces `restricted`; git cannot lower it   |
 | A Deployment scaled by an HPA: leave `replicas` out                                            | otherwise Argo CD and the HPA overwrite each other         |
-| Images from ECR with a fixed tag (the commit SHA), not `latest`                                | a new image = a new tag in git = a new commit Argo CD sees |
+| Images (ECR or GHCR) with a fixed tag (the commit SHA), not `latest`                           | a new image = a new tag in git = a new commit Argo CD sees |
+| A dashboard: a ConfigMap labelled `grafana_dashboard: "1"` in the app's folder                 | Grafana's sidecar loads it from every namespace            |
 
 ## Public traffic
 

@@ -65,4 +65,7 @@ gitops = {
   repo_url              = "https://github.com/my-org/my-repo.git" # YOUR repo, public (https://)
   revision              = "main"                                  # the branch Argo CD follows
   path                  = "k8s/apps"                              # one Application manifest per app in here
+  # The project's own namespaces no app may deploy into, on top of the platform's: e.g. ["external-secrets"] when
+  # the project's Terraform installs the External Secrets operator. Optional, default [].
+  extra_denied_namespaces = []
 }

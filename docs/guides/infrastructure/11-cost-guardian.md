@@ -367,13 +367,34 @@ data "aws_iam_policy_document" "ai_summary" {
     actions   = ["ce:GetCostAndUsage"]                 # no resource-level permissions
     resources = ["*"]
   }
-  statement {
-    sid     = "InvokeOneModel"
-    actions = ["bedrock:InvokeModel"]                  # the Converse API is authorized as InvokeModel
-    resources = concat(
-      local.bedrock_is_profile ? ["arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"] : [],
-      ["arn:aws:bedrock:*::foundation-model/${local.bedrock_base_model}"],
-    )
+  dynamic "statement" {                                # a profile ID: 1. the profile itself
+    for_each = local.bedrock_is_profile ? [1] : []
+    content {
+      sid       = "InvokeThroughTheProfile"
+      actions   = ["bedrock:InvokeModel"]              # the Converse API is authorized as InvokeModel
+      resources = [local.bedrock_profile_arn]
+    }
+  }
+  dynamic "statement" {                                # 2. the model behind it, ONLY through the profile
+    for_each = local.bedrock_is_profile ? [1] : []
+    content {
+      sid       = "TheModelBehindTheProfile"
+      actions   = ["bedrock:InvokeModel"]
+      resources = ["arn:aws:bedrock:*::foundation-model/${local.bedrock_base_model}"] # * = the profile decides
+      condition {
+        test     = "StringEquals"
+        variable = "bedrock:InferenceProfileArn"       # set by Bedrock when the call came through a profile
+        values   = [local.bedrock_profile_arn]
+      }
+    }
+  }
+  dynamic "statement" {                                # a plain model ID: the model in our region
+    for_each = local.bedrock_is_profile ? [] : [1]
+    content {
+      sid       = "InvokeOneModel"
+      actions   = ["bedrock:InvokeModel"]
+      resources = ["arn:aws:bedrock:${var.region}::foundation-model/${var.bedrock_model_id}"]
+    }
   }
   statement {
     sid       = "SendSummary"
@@ -397,6 +418,11 @@ body = f"{summary}\n\n{cost_table}\n\n..."
 
 - **An inference profile** (`eu.…`) can send the request to any EU region where the model runs. The role needs
   `InvokeModel` on the **profile** and on the **model behind it**, in every region (`*`). Not `bedrock:*` on `*`.
+- **The model only through the profile:** the `bedrock:InferenceProfileArn` condition lets the model be called only
+  when the request came through our profile; a direct call of the model is refused. The second project's worker used
+  this shape live; the summary got it after that project (the template's notes, "The second project").
+- **`dynamic "statement"`:** a statement that exists only for a profile ID. `for_each = [1]` makes one, `[]` none:
+  the policy has no empty or half-filled statement for a plain model ID.
 - **The numbers from Cost Explorer, the text from the model:** a model could get numbers wrong unnoticed. In the live
   test the model failed (the account's Anthropic use case form was not submitted), and the mail still arrived with the
   real table: a model error costs only the text.

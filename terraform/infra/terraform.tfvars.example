@@ -49,6 +49,7 @@ namespace_editors = {}
 
 # ---------- ECR ----------
 # One repository per container image; the full name is <project_name>/<repository>
+# [] = no ECR at all (images on GHCR, pulled by the nodes from there): the ecr-push role then has no rights.
 ecr_repositories = ["backend", "frontend"]
 # false (production): destroy fails while a repository still has images, so images are never lost by accident.
 # true: destroy deletes repositories with their images (for short-lived test environments).
@@ -65,6 +66,8 @@ github_oidc_subject_prefix = "repo:my-org@123456/my-repo@987654321"
 github_environment         = "production"
 # Only ONE GitHub OIDC provider per account. Check: aws iam list-open-id-connect-providers
 # true = none yet, create it; false = it exists (e.g. from another project), look it up.
+# The provider is free. With false, Terraform only reads it, so the teardown leaves it in the account on purpose:
+# another project's CI may still trust it. With true, the teardown deletes it with the rest.
 create_github_oidc_provider = true
 # Output of terraform/bootstrap (terraform output -raw state_bucket_name), the same as in backend.hcl
 state_bucket_name = "<project>-tfstate-<account_id>-<region>"

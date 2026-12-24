@@ -61,6 +61,13 @@ grafana:
     passwordKey: admin-password
   persistence:
     enabled: false # dashboards and data sources come from code: nothing to keep
+  # Dashboards from ConfigMaps labelled grafana_dashboard=1 in EVERY namespace, not only monitoring: a project ships
+  # its dashboard with its app, in git (Argo CD may not write into monitoring, a platform namespace).
+  # Any namespace can add a dashboard this way; it shows nothing new: every dashboard reads the same data sources,
+  # which already see the whole cluster.
+  sidecar:
+    dashboards:
+      searchNamespace: ALL
   additionalDataSources:
     - name: Loki
       type: loki
