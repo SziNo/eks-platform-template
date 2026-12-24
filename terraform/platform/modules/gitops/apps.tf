@@ -16,6 +16,10 @@ locals {
 
   # The platform's namespaces (teardown.sh KEEP_NAMESPACES + argocd): no application may deploy into them
   platform_namespaces = ["default", "kube-system", "kube-public", "kube-node-lease", "gateway", "envoy-gateway-system", "monitoring", local.namespace]
+
+  # + the project's own (e.g. external-secrets): an app folder of that name would otherwise deploy into it.
+  # distinct: a name listed twice would be harmless, but a clean list reads better in the AppProject.
+  denied_namespaces = distinct(concat(local.platform_namespaces, var.settings.extra_denied_namespaces))
 }
 
 resource "helm_release" "apps" {
@@ -28,7 +32,7 @@ resource "helm_release" "apps" {
     repoURL          = var.settings.repo_url
     revision         = var.settings.revision
     path             = var.settings.path
-    deniedNamespaces = local.platform_namespaces
+    deniedNamespaces = local.denied_namespaces
   })]
 
   depends_on = [helm_release.argo_cd] # the CRDs come with it

@@ -475,6 +475,18 @@ to our repositories' ARNs.
 
 ---
 
+**6.7 (build)** A project pushes its images to GHCR and sets `ecr_repositories = []`. Why did the `ecr-push` policy
+need a change, and why does the role stay?
+
+<details><summary>Answer</summary>
+
+With no repositories the policy's second statement would have an empty resource list, which IAM refuses at apply.
+The policy now has `count = 0` then. The role stays with no rights: the scripts and the CI secrets expect its ARN,
+and a role with no policy can do nothing. A `moved` block keeps an existing environment's policy (the resource got
+a `count`, so its address got `[0]`).
+
+</details>
+
 ## 7. The LB Controller and the Gateway
 
 Guides: `infrastructure/06-lb-controller.md`, `infrastructure/08-gateway-storage-metrics.md`
@@ -779,6 +791,17 @@ finds the evicted app pod a new place. Without it, Alloy stayed `Pending` on a s
 
 ---
 
+**10.10 (build)** A project ships its Grafana dashboard as a ConfigMap in its app's folder. What does the platform
+need for Grafana to show it, and why is that not a security gap?
+
+<details><summary>Answer</summary>
+
+Grafana's sidecar must search every namespace (`sidecar.dashboards.searchNamespace: ALL`); by default it loads only
+`monitoring`, where Argo CD may not write. A dashboard is only a view: it reads the same data sources, which already
+see the whole cluster, so a dashboard in any namespace shows nothing new.
+
+</details>
+
 ## 11. GitOps
 
 Guide: `infrastructure/10-gitops-argocd.md`
@@ -902,6 +925,41 @@ same for an app's namespace, or without `--as`: allowed.
 
 ---
 
+**11.13 (build)** The second project's app failed its first sync: its ExternalSecret could not read the database
+secret, because RDS was still being built. RDS was ready 10 minutes later, but the app stayed failed. Why, and what
+changed in the template?
+
+<details><summary>Answer</summary>
+
+Automated sync does not try a failed sync of the same commit again by itself, and Argo CD's default retry (5 tries in
+a few minutes) had run out long before RDS was ready. Only a new commit or a sync by hand would have helped. The
+ApplicationSet now sets `retry` (10 tries, 10 s doubling up to 3 minutes, about 20 minutes in all), so a first sync
+that waits on Terraform heals by itself.
+
+</details>
+
+**11.14** Why do the `pod-security.kubernetes.io/enforce: restricted` labels come from the ApplicationSet's
+`managedNamespaceMetadata`, and not from a `Namespace` manifest in the app's folder?
+
+<details><summary>Answer</summary>
+
+The AppProject forbids `Namespace` objects in git, and whatever is in git, an app's author can change. Set by the
+platform, a project cannot lower its own level: a pod that asks for root or privilege escalation is refused at
+creation.
+
+</details>
+
+**11.15** A project installs the External Secrets operator with its own Terraform, into `external-secrets`. What could
+a folder `k8s/apps/external-secrets/` do, and how is it stopped?
+
+<details><summary>Answer</summary>
+
+Argo CD would make an Application that deploys into the operator's namespace: it could replace or break the
+operator, which reads every secret of the project. `gitops.extra_denied_namespaces = ["external-secrets"]` adds the
+namespace to the AppProject's deny list and to the namespace guard, like the platform's own namespaces.
+
+</details>
+
 ## 12. The cost guardian
 
 Guide: `infrastructure/11-cost-guardian.md`
@@ -976,7 +1034,8 @@ the real table and the error message.
 <details><summary>Answer</summary>
 
 An inference profile (`eu.…`) routes the request to any region of its geography. `InvokeModel` is needed on the
-profile and on the model behind it, in every region (`foundation-model/*` region).
+profile and on the model behind it, in every region (`foundation-model/*` region). The second ARN has a condition,
+`bedrock:InferenceProfileArn` equal to our profile: the model may be called only through the profile, never directly.
 
 </details>
 
@@ -1068,6 +1127,17 @@ cluster access.
 </details>
 
 ---
+
+**13.9 (build)** `kubectl kustomize k8s/apps/x | kubeconform ...` went green, though a file the kustomization lists
+was missing from git. Why, and what is the fix?
+
+<details><summary>Answer</summary>
+
+GitHub's default shell is `bash -e` without `pipefail`: a pipeline's result is the LAST command's. kustomize failed,
+kubeconform got an empty input, found nothing wrong and exited 0. `defaults.run.shell: bash` on the job runs every
+step with `-o pipefail`, so the failing kustomize fails the step.
+
+</details>
 
 ## 14. The scripts
 
@@ -1259,5 +1329,27 @@ wants to run apps and let AWS run the nodes and the core add-ons, for a fee on e
 
 `lifecycle { ignore_changes = [scaling_config[0].desired_size] }` on the managed node group. The autoscaler changes
 the desired size; without the line every `terraform apply` sets it back to the tfvars' number.
+
+</details>
+
+**15.9 (build)** The example's spread has `maxSkew: 1` by `kubernetes.io/hostname`. The HPA runs 6 pods on 2 nodes.
+Is something wrong?
+
+<details><summary>Answer</summary>
+
+No. `maxSkew: 1` means a node may hold at most one pod more than the emptiest node: 3 + 3 is even. It is not "one
+pod per node" (that would be a required pod anti-affinity, which would also cap the pods at the node count). The
+example's comment said "never two pods on one node" until the second project's load test showed 3 + 3.
+
+</details>
+
+**15.10 (build)** One apps node runs, the Deployment has 2 replicas and the hostname spread with `maxSkew: 1` and
+`DoNotSchedule`, but no `minDomains`. Where do the pods go?
+
+<details><summary>Answer</summary>
+
+Both onto the one node. The scheduler computes the skew only over the nodes that exist: with one node, that node is
+also the emptiest, so 2 - 2 = 0 and the rule is kept. No pod waits, so Karpenter starts nothing. `minDomains: 2`
+counts the emptiest as 0 while there are fewer than 2 nodes: the second pod waits and Karpenter adds a node.
 
 </details>

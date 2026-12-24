@@ -192,7 +192,7 @@ data "aws_iam_policy_document" "ecr_push" {
     resources = ["*"]
   }
   statement {
-    actions = [
+    actions = [                                     # (count on the document: no repositories, no policy; below)
       "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
       "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage",
     ]
@@ -207,6 +207,10 @@ data "aws_iam_policy_document" "ecr_push" {
 | `apply`    | `AdministratorAccess`               | least privilege for "create IAM, VPC, EKS…" is very hard to maintain; the protection is the **trust** (this repo, this environment, after a human approval). Stronger later: a permission boundary |
 | `ecr-push` | push only, only our repositories    | an app pipeline needs nothing else                                                                                                                                                                 |
 
+- **No repositories:** `ecr_repositories = []` (a project whose images go to GHCR, like the second project) means no
+  `ecr-push` policy at all (`count = 0`): IAM refuses a statement with an empty resource list. The role stays, with
+  no rights, so the scripts and CI secrets that expect its ARN keep working. A `moved` block keeps an existing
+  environment's policy when the resource got its `count`.
 - **Trust document vs permission document:** both come from `data "aws_iam_policy_document"`. The trust has
   `principals` (WHO may assume); a permission document has none: the principal is whoever it is attached to.
 - **Attachment vs inline:** `aws_iam_role_policy_attachment` attaches an existing policy by ARN;

@@ -187,6 +187,8 @@ grafana:
     userKey: admin-user
     passwordKey: admin-password
   persistence: { enabled: false }                         # dashboards and data sources come from code
+  sidecar:
+    dashboards: { searchNamespace: ALL }                  # dashboard ConfigMaps from every namespace (below)
   additionalDataSources:
     - name: Loki
       type: loki
@@ -195,6 +197,10 @@ grafana:
 prometheus-node-exporter: {}                              # a DaemonSet: no nodeSelector, EVERY node
 ```
 
+- **Dashboards from every namespace:** Grafana's sidecar loads each ConfigMap labelled `grafana_dashboard: "1"`. By
+  default only from `monitoring`; with `ALL` a project ships its dashboard next to its app, in git, and Argo CD
+  deploys it (Argo CD may not write into `monitoring`, a platform namespace). It reveals nothing new: every
+  dashboard reads the same data sources, which already see the whole cluster.
 - **One chart for the whole metrics side:** the operator (it runs Prometheus from a `Prometheus` object), Prometheus,
   Alertmanager, Grafana, node-exporter (node metrics), kube-state-metrics (object states: replicas, restarts), and
   ready-made dashboards and alert rules.

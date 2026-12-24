@@ -8,13 +8,16 @@
 #
 # IAM for an inference profile (an ID like "eu.anthropic..."): the profile can send the request to any
 # region of its geography, so the role needs bedrock:InvokeModel on the PROFILE and on the MODEL behind it,
-# in those regions. Only this one model: not bedrock:* on "*".
+# in those regions. The model only THROUGH the profile (the bedrock:InferenceProfileArn condition): a direct
+# call of the model is refused. Only this one model: not bedrock:* on "*". The same shape the second project's
+# worker used live (feedback-insights-cloud-native, terraform/app/worker-iam.tf).
 # ==========================================================================================
 
 locals {
   # "eu.anthropic.claude-haiku-4-5-20251001-v1:0" -> "anthropic.claude-haiku-4-5-20251001-v1:0"
-  bedrock_base_model = replace(var.bedrock_model_id, "/^(eu|us|apac|global)\\./", "")
-  bedrock_is_profile = local.bedrock_base_model != var.bedrock_model_id
+  bedrock_base_model  = replace(var.bedrock_model_id, "/^(eu|us|apac|global)\\./", "")
+  bedrock_is_profile  = local.bedrock_base_model != var.bedrock_model_id
+  bedrock_profile_arn = "arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"
 }
 
 data "aws_iam_policy_document" "ai_summary" {
@@ -26,13 +29,40 @@ data "aws_iam_policy_document" "ai_summary" {
     resources = ["*"]
   }
 
-  statement {
-    sid     = "InvokeOneModel"
-    actions = ["bedrock:InvokeModel"] # the Converse API is authorized as InvokeModel
-    resources = concat(
-      local.bedrock_is_profile ? ["arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"] : [],
-      ["arn:aws:bedrock:*::foundation-model/${local.bedrock_base_model}"], # * = the regions the profile may route to
-    )
+  # A profile ID: step 1, the profile itself (in our region and account: cross-region profiles are per account)
+  dynamic "statement" {
+    for_each = local.bedrock_is_profile ? [1] : []
+    content {
+      sid       = "InvokeThroughTheProfile"
+      actions   = ["bedrock:InvokeModel"] # the Converse API is authorized as InvokeModel
+      resources = [local.bedrock_profile_arn]
+    }
+  }
+
+  # A profile ID: step 2, the model behind it, in whichever region the profile picks, only through the profile
+  dynamic "statement" {
+    for_each = local.bedrock_is_profile ? [1] : []
+    content {
+      sid       = "TheModelBehindTheProfile"
+      actions   = ["bedrock:InvokeModel"]
+      resources = ["arn:aws:bedrock:*::foundation-model/${local.bedrock_base_model}"] # * = the profile decides
+
+      condition {
+        test     = "StringEquals"
+        variable = "bedrock:InferenceProfileArn" # set by Bedrock when the call came through a profile
+        values   = [local.bedrock_profile_arn]
+      }
+    }
+  }
+
+  # A plain model ID (no profile): the model in our region only
+  dynamic "statement" {
+    for_each = local.bedrock_is_profile ? [] : [1]
+    content {
+      sid       = "InvokeOneModel"
+      actions   = ["bedrock:InvokeModel"]
+      resources = ["arn:aws:bedrock:${var.region}::foundation-model/${var.bedrock_model_id}"]
+    }
   }
 
   statement {

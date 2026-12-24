@@ -29,8 +29,15 @@ spec:
       nodeSelector:
         node-role: apps
       topologySpreadConstraints:
-        # Never two pods of the same version on one node: Karpenter starts a node when there is no room elsewhere.
+        # Spread evenly over the nodes: at most 1 pod more on a node than on the emptiest one (maxSkew: 1). It does
+        # NOT mean one pod per node: 6 pods on 2 nodes are 3 + 3 (seen in the second project's load test). A pod that
+        # would break the rule waits, and Karpenter starts a node for it.
+        # minDomains: 2: the scheduler counts only the nodes that EXIST. With one apps node the "emptiest node" is that
+        # node itself, so without minDomains both pods would stack on it and nothing would wait. With fewer than 2
+        # nodes it counts the emptiest as 0: the second pod waits, Karpenter starts a second node. Only with
+        # DoNotSchedule. The price: always at least 2 apps nodes while this app runs.
         - maxSkew: 1
+          minDomains: 2
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
           labelSelector:

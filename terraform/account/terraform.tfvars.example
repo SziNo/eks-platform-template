@@ -41,6 +41,9 @@ leftover_max_hours    = 4
 #     --messages '[{"role":"user","content":[{"text":"Reply with one word: OK"}]}]' \
 #     --query 'output.message.content[0].text' --output text
 # Inference profiles of the region: aws bedrock list-inference-profiles --region <region>
+# Anthropic models may ask for Bedrock's one-time use case form first; Amazon's own models do not
+# (e.g. eu.amazon.nova-lite-v1:0, used by the second project's worker).
+# Did it work? The mail is sent even when the model fails: its first line then reads "(The AI summary failed: ...)".
 enable_cost_ai_summary = false
 bedrock_model_id       = "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
 ai_summary_language    = "English"

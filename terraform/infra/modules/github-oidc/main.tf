@@ -117,8 +117,13 @@ resource "aws_iam_role_policy" "plan_state_lock" {
   policy = data.aws_iam_policy_document.plan_state_lock.json
 }
 
-# ecr-push: least privilege, only push, only to our repositories
+# ecr-push: least privilege, only push, only to our repositories.
+# No repositories (ecr_repositories = [], e.g. a project whose images go to GHCR): no policy either. A statement
+# with an empty resource list is refused by IAM at apply. The role itself stays, with no rights: the scripts and
+# the CI secrets expect its ARN, and a role without a policy can do nothing.
 data "aws_iam_policy_document" "ecr_push" {
+  count = length(var.ecr_repository_arns) > 0 ? 1 : 0
+
   # docker login: this action cannot be limited to a repository, it is account-wide by design
   statement {
     actions   = ["ecr:GetAuthorizationToken"]
@@ -140,7 +145,15 @@ data "aws_iam_policy_document" "ecr_push" {
 }
 
 resource "aws_iam_role_policy" "ecr_push" {
+  count = length(var.ecr_repository_arns) > 0 ? 1 : 0
+
   name   = "ecr-push"
   role   = aws_iam_role.ci["ecr-push"].id
-  policy = data.aws_iam_policy_document.ecr_push.json
+  policy = data.aws_iam_policy_document.ecr_push[0].json
+}
+
+# The policy got a count: an environment built before keeps its policy instead of a destroy and create
+moved {
+  from = aws_iam_role_policy.ecr_push
+  to   = aws_iam_role_policy.ecr_push[0]
 }

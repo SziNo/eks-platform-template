@@ -1057,7 +1057,9 @@ k8s/apps/                            one folder per application (README.md: the 
 | Smoke test                  | test 8, only if the `argocd` namespace exists: `/healthz` of the server, and the ApplicationSet's `ErrorOccurred = False` (it read the repo)           | only the pods: a wrong or private repo URL would not show up                                                                                                                                                              |
 
 **Two lists that must stay the same:** `KEEP_NAMESPACES` in `scripts/teardown.sh` and `platform_namespaces` in
-`terraform/platform/modules/gitops/apps.tf` (+ `argocd`). A new platform namespace goes into both.
+`terraform/platform/modules/gitops/apps.tf` (+ `argocd`). A new platform namespace goes into both. A project's own
+namespaces outside Argo CD (e.g. `external-secrets`) go into `gitops.extra_denied_namespaces` (added after the
+second project), and into the project's `KEEP_NAMESPACES` only if its own teardown needs that.
 
 **Not in this phase:** a private repo (deploy key), Argo CD Image Updater, notifications, SSO, changing the admin
 password and deleting `argocd-initial-admin-secret` (the Argo CD docs recommend it; a test cluster lives for hours).
@@ -1209,8 +1211,9 @@ Still open:
 
 - **The `snapshot-controller` addon:** decide (VolumeSnapshots for backups, two small pods on the system nodes) or
   leave the EBS CSI log noise.
-- **The teardown safety net** for stuck Applications ran only as code; the next run with GitOps shows it in the log
-  (it should print nothing). The second project has GitOps on.
+- **The teardown safety net** for stuck Applications: still to be seen acting in a log (it should print nothing on a
+  clean run).
+- **The second project's platform changes** (above, "Not tested live yet").
 - **An S3 gateway endpoint** (free): the ECR image layers (EKS add-ons) come from S3, so they would not go through the
   NAT. Measure the NAT bytes of a build with and without it.
 
@@ -1249,12 +1252,61 @@ The first project raised the question: is an HPA part of a good platform, and wh
 | Keeping it correct            | rendered and checked by kubeconform in the `helm-charts` job                                                    | a new CI job: a new required check, and every repository made from the template would need its ruleset changed                         |
 | The alternatives to Karpenter | compared in guide 13 (fixed node group, Cluster Autoscaler, Auto Mode, Fargate), with what each would need here | built as switches (`enable_cluster_autoscaler`): code that never runs is never tested; an untested switch is worse than a page of text |
 
-## Next: the second project
+## The second project: feedback-insights-cloud-native
 
-Feedback Insights: React, FastAPI, MySQL (RDS). A company's existing customer feedback, tagged by a Bedrock model
-(sentiment, topics, urgency) into plain columns and searched with SQL, not a chatbot. New on the platform: Bedrock
-from a pod with Pod Identity, background processing, an HPA with a load test (the HPA adds pods, Karpenter adds a
-node), and GitOps on.
+Built on this template from 2026-12-21 to 2026-12-23 and tested live end to end: a company's customer feedback
+tagged by a Bedrock model (Amazon Nova Lite through an `eu.` inference profile) from a worker pod with Pod Identity,
+SQS with a dead-letter queue, RDS MySQL, the External Secrets operator, and **GitOps on**: the CI only writes a
+commit (a GitHub App bot opens the tag bump pull request), Argo CD deploys. An HPA under a load test (2 → 6 pods, no
+errors) and a node killed under traffic (Karpenter replaced it in about 30 seconds). The bill: 1.59 USD. Its own
+notes: `docs/project-notes.md` in that repository.
+
+**What it gave back to the platform** (this pull request):
+
+| Found in the project                                                                                                   | The platform's change                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| the first sync failed while RDS was still being built, and stayed failed: Argo CD's default retry had run out          | the ApplicationSet's `retry`: 10 tries, 10 s doubling up to 3 minutes (about 20 minutes)                                   |
+| a file missing from git, yet `kubectl kustomize \| kubeconform` was green (GitHub's default shell has no pipefail)     | `defaults.run.shell: bash` on the `helm-charts` job                                                                        |
+| the project's `k8s/apps` and `k8s/jobs` needed their own CI step, with CRD schemas                                     | the `helm-charts` job checks them too (nothing to check in the template itself), with a pinned CRD catalog                 |
+| images on GHCR: no ECR needed, but `ecr_repositories = []` broke the `ecr-push` policy (an empty resource list)        | the policy has `count = 0` with no repositories; the role stays, with no rights; a `moved` block for existing environments |
+| the dashboard ships with the app, in git; Argo CD may not write into `monitoring`                                      | Grafana's sidecar loads dashboard ConfigMaps from every namespace                                                          |
+| the project namespaces got the `restricted` pod security level from the project (a project could lower it)             | the ApplicationSet's `managedNamespaceMetadata` sets `restricted` (enforce and warn) on every project namespace            |
+| the operator's namespace `external-secrets` was not denied: an app folder of that name would deploy into it            | `gitops.extra_denied_namespaces` (optional, default `[]`): the project's own namespaces join the deny list                 |
+| the scaling example said "never two pods on one node", but `maxSkew: 1` gave 3 + 3 on 2 nodes in the load test         | the comment says what `maxSkew: 1` means: even, not one per node                                                           |
+| while fixing that comment: with a single apps node the spread lets both pods stack on it (only existing nodes count)   | `minDomains: 2` in the example: the second pod waits, Karpenter starts a second node                                       |
+| the worker's Bedrock rights: the model only through the profile (`bedrock:InferenceProfileArn` condition), tested live | the AI cost summary's role got the same shape (`dynamic` statements: a profile ID or a plain model ID)                     |
+
+### Decisions
+
+| Decision                      | Chosen                                                       | Rejected, and why                                                                                                                                                                        |
+| ----------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| How long a sync is retried    | about 20 minutes (RDS took about 10 in the live test)        | Argo CD's default (a few minutes): too short for a fresh lab; an unlimited retry: a really broken app would retry for ever, quietly                                                      |
+| Where `restricted` is set     | the ApplicationSet (the platform)                            | a `Namespace` manifest in git: the AppProject forbids it, and the project could lower its own level                                                                                      |
+| The extra denied namespaces   | an `optional(list(string), [])` field of the `gitops` object | `external-secrets` fixed in the platform's list: the platform does not install it, and the next project may use another operator; a required field: every tfvars made before would break |
+| No ECR repositories           | no policy, the role stays                                    | no role either: the scripts, the CI secrets and the outputs expect the ARN, a lot of changes for no gain; keeping the policy: IAM refuses it                                             |
+| Bedrock rights in the summary | the profile, and the model only with the profile condition   | as before (the model in every region without a condition): it worked, but a direct call of the model was allowed too, a right the code never uses                                        |
+
+### Two open questions of the project, answered
+
+- **The GitHub OIDC provider stayed in the account after the teardown.** On purpose: with
+  `create_github_oidc_provider = false` Terraform only reads it (a `data` source), so a destroy never deletes it.
+  There is one per account, other projects' CI may trust it, and it is free. With `true` the teardown deletes it with
+  the rest. The tfvars example says so now.
+- **Did the AI cost summary ever work?** Yes: in the first project's live test (2026-12-20) it summarized 5 services
+  with Claude Haiku 4.5 through the `eu.` profile. Why the doubt: the mail is sent even when the model fails (its first
+  line is then `(The AI summary failed: ...)`), so "a mail arrived" alone proves nothing; and an Anthropic model may ask
+  for Bedrock's one-time use case form. The tfvars example names both, and Amazon Nova as a model with no form.
+
+**Not tested live yet** (the next live run with the cost guardian and GitOps on checks them): the summary's new
+Bedrock policy, `ecr_repositories = []` with a real apply, `extra_denied_namespaces` in the AppProject, and Karpenter
+starting a second node for `minDomains: 2`. Each is
+small and was checked with `terraform validate`, `helm template` and the CI.
+
+## Next: the third project
+
+Timeledger: Angular, Java (Spring Boot), PostgreSQL. A multi-tenant time tracking SaaS: OIDC sign-in (the JWT checked
+at the Gateway and in the app), and the tenants kept apart by PostgreSQL row level security. The app is built first;
+its platform repository comes from this template, after this pull request.
 
 ---
 

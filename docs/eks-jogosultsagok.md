@@ -226,6 +226,7 @@ data "aws_iam_policy_document" "ci_trust" {
 
 # Permission: MIT, MIN (principal nincs: az, akire csatolod)
 data "aws_iam_policy_document" "ecr_push" {
+  count = length(var.ecr_repository_arns) > 0 ? 1 : 0 # nincs repository: policy sincs (üres Resource-t az IAM elutasít)
   statement {
     actions   = ["ecr:PutImage", "ecr:UploadLayerPart", ...]
     resources = var.ecr_repository_arns
@@ -1981,9 +1982,9 @@ aws eks list-associated-access-policies --cluster-name my-cluster --principal-ar
 
 - [ ] AWS szolgáltatásnak szóló role (Lambda, Scheduler): a trust policyban a **szolgáltatás** a principal; ahol a szolgáltatás más accountok nevében is dolgozik, `aws:SourceAccount` (vagy `aws:SourceArn`) feltétellel (18.2).
 - [ ] A „hívó” szolgáltatás role-ja (pl. az ütemezőé) csak azt az egy célt indíthatja (`lambda:InvokeFunction` egy ARN-re).
-- [ ] Bedrock: `bedrock:InvokeModel` az inference profile-ra **és** a mögötte lévő modellre, nem `bedrock:*`; a modell elérhetőségét egy próbahívás bizonyítja, nem a lista (18.4).
+- [ ] Bedrock: `bedrock:InvokeModel` az inference profile-ra **és** a mögötte lévő modellre (a modellre `bedrock:InferenceProfileArn` feltétellel), nem `bedrock:*`; a modell elérhetőségét egy próbahívás bizonyítja, nem a lista (18.4).
 - [ ] Observability: belső elérés (port-forward), nincs nyilvános végpont; generált admin jelszó; a log gyűjtő a Kubernetes API-n át olvas, nem hostPath-szal (19).
-- [ ] GitOps: saját AppProject (forrás repó, tiltott platform namespace-ek, nincs cluster szintű objektum); az alkalmazások projektjét a platform rögzíti, nem a git (20).
+- [ ] GitOps: saját AppProject (forrás repó, tiltott platform namespace-ek és a projekt saját operátorainak namespace-ei, nincs cluster szintű objektum); az alkalmazások projektjét a platform rögzíti, nem a git; a projekt-namespace-ek `restricted` pod security szintje is a platformtól jön, a git nem lazíthat rajta (20).
 - [ ] A lebontás sorrendje: az Argo CD alkalmazásai előbb, mint a namespace-ek és maga az Argo CD (20.6).
 
 **Emberek és CI:**
@@ -2256,16 +2257,22 @@ Az AWS dokumentációja minden olyan szolgáltatásnál ajánlja, ami más accou
 Az AI összegző egy **inference profile**-on át hívja a modellt (`eu.anthropic.claude-haiku-4-5-…`). A profile egy „útválasztó”: a kérést a földrajzi régió (EU) **bármelyik** régiójába küldheti, ahol a modell fut. Ezért a jog **két** ARN-re kell:
 
 ```hcl
-statement {
-  actions = ["bedrock:InvokeModel"] # a Converse API is InvokeModel-ként engedélyeződik
-  resources = [
-    "arn:aws:bedrock:<régió>:<account>:inference-profile/eu.anthropic.claude-haiku-4-5-20251001-v1:0", # a profile
-    "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0",                    # a modell, bármelyik régióban
-  ]
+statement {                         # 1. a profile
+  actions   = ["bedrock:InvokeModel"] # a Converse API is InvokeModel-ként engedélyeződik
+  resources = ["arn:aws:bedrock:<régió>:<account>:inference-profile/eu.anthropic.claude-haiku-4-5-20251001-v1:0"]
+}
+statement {                         # 2. a modell, bármelyik régióban, de CSAK a profile-on át
+  actions   = ["bedrock:InvokeModel"]
+  resources = ["arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"]
+  condition {
+    test     = "StringEquals"
+    variable = "bedrock:InferenceProfileArn" # a Bedrock tölti ki, ha a hívás profile-on át jött
+    values   = ["arn:aws:bedrock:<régió>:<account>:inference-profile/eu.anthropic.claude-haiku-4-5-20251001-v1:0"]
+  }
 }
 ```
 
-Csak az egyik ARN kevés: a profile nélkül a hívás el sem indul, a modell nélkül a profile nem tudja továbbítani. A `bedrock:*` a `"*"`-ra működne, de minden modellt és minden Bedrock műveletet engedne.
+Csak az egyik ARN kevés: a profile nélkül a hívás el sem indul, a modell nélkül a profile nem tudja továbbítani. A **feltétel** a második ARN-en azt zárja ki, hogy a role a modellt közvetlenül, a profile megkerülésével hívja: a jog csak arra az útra szól, amit a kód tényleg használ. (Ezt a formát a második projekt workere élesben használta; a template összegzője utána kapta meg.) A `bedrock:*` a `"*"`-ra működne, de minden modellt és minden Bedrock műveletet engedne.
 
 **Három kapu, amiből csak egy az IAM:**
 

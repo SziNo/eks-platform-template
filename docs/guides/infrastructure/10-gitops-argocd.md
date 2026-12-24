@@ -155,6 +155,8 @@ locals {
   # teardown.sh KEEP_NAMESPACES + argocd: no application may deploy into them
   platform_namespaces = ["default", "kube-system", "kube-public", "kube-node-lease", "gateway",
                          "envoy-gateway-system", "monitoring", local.namespace]
+  # + the project's own, from tfvars (gitops.extra_denied_namespaces, e.g. ["external-secrets"])
+  denied_namespaces = distinct(concat(local.platform_namespaces, var.settings.extra_denied_namespaces))
 }
 
 resource "helm_release" "apps" {
@@ -166,7 +168,7 @@ resource "helm_release" "apps" {
     repoURL          = var.settings.repo_url
     revision         = var.settings.revision
     path             = var.settings.path
-    deniedNamespaces = local.platform_namespaces
+    deniedNamespaces = local.denied_namespaces
   })]
   depends_on = [helm_release.argo_cd]
 }
@@ -230,11 +232,16 @@ spec:
         automated:
           prune: true                            # removed from git → removed from the cluster
           selfHeal: true                         # changed by hand → changed back
+        retry:                                   # a failed sync again: 10 s, 20 s, 40 s ... at most 3 min, 10 times
+          limit: 10
+          backoff: { duration: 10s, factor: 2, maxDuration: 3m }
         syncOptions:
           - CreateNamespace=true
         managedNamespaceMetadata:
           labels:
             gateway-access: "true"               # the permission to attach a route; an HTTPRoute makes it public
+            pod-security.kubernetes.io/enforce: restricted # no root, no privilege escalation, a seccomp profile
+            pod-security.kubernetes.io/warn: restricted
 ```
 
 - **Two template languages in one file:** Helm and the ApplicationSet both use `{{ }}`. ``{{`{{ .path.basename }}`}}``
@@ -243,6 +250,16 @@ spec:
 - **The git directory generator:** every folder under `k8s/apps/` becomes one Application, named after the folder,
   deployed into a namespace of the same name. A new app is a new folder; a deleted folder deletes the app (the
   finalizer removes its objects; the namespace stays, empty).
+- **`retry`, about 20 minutes:** automated sync does not try a failed sync of the same commit again by itself, and
+  Argo CD's default retry (5 tries in a few minutes) is short for a fresh lab. An app's first sync can wait on
+  something Terraform is still building: in the second project the ExternalSecret of the database failed until RDS
+  was ready (about 10 minutes), and the sync gave up for good. With the retry it heals by itself.
+- **`restricted` on every project namespace:** the labels come from here, not from git, so an app folder cannot lower
+  them. A pod that asks for root, privilege escalation or capabilities is refused when it is created. The platform's
+  own namespaces are Terraform's, with their own levels.
+- **The denied namespaces:** the platform's own, plus `gitops.extra_denied_namespaces` for the namespaces a project
+  adds outside Argo CD (the second project installed the External Secrets operator with its own Terraform: an app
+  folder called `external-secrets` would have deployed into the operator's namespace).
 - **`selfHeal`:** a `kubectl scale --replicas=3` on a Deployment that git describes with 1 replica is changed back
   within seconds. Consequence: for a Deployment scaled by an HPA, leave `replicas` out of git.
 - **Images by tag, never `latest`:** with `latest` git does not change on a new image, so Argo CD sees nothing, and
