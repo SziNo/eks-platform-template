@@ -116,3 +116,12 @@ check_ci_tfvars_copy() {
     warn "Update it when you are ready: ./scripts/github-ci-secrets.sh"
   fi
 }
+
+# ---------- The Gateway's load balancer ----------
+# gateway_scheme <gateway>: "internet-facing" or "internal", read from the annotation on the LoadBalancer Service
+# that Envoy Gateway made for this Gateway (the platform's EnvoyProxy sets it from gateway.scheme in the tfvars).
+# Asked from the cluster, not guessed from the DNS name: the cluster has the setting the NLB was made with.
+gateway_scheme() {
+  kubectl -n envoy-gateway-system get services -l "gateway.envoyproxy.io/owning-gateway-name=$1" \
+    -o jsonpath='{.items[0].metadata.annotations.service\.beta\.kubernetes\.io/aws-load-balancer-scheme}'
+}

@@ -61,6 +61,9 @@ variable "karpenter_node_pool" {
     instance_categories = list(string)
     cpu_limit           = number
     memory_limit_gi     = number
+    # Sizes Karpenter may NOT launch. A medium takes 17 pods (the VPC CNI's limit), and the DaemonSets take about
+    # 6 of them: with many small pods per node add "medium" (Timeledger's live test: 14 pods on a medium).
+    excluded_instance_sizes = optional(list(string), ["nano", "micro", "small"])
   })
 }
 

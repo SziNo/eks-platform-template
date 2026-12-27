@@ -9,10 +9,11 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 
 ## Projects built from this template
 
-| Project                                                                                   | What it adds on the platform                                                                                                                                                                                                         | Stack                                  | Status                         |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- | ------------------------------ |
-| [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native)                   | a ticketing app: the frontend on S3 + CloudFront, the API through a CloudFront VPC origin to an **internal** Gateway, RDS, External Secrets, a push deploy through CodeBuild inside the VPC, a Grafana dashboard from the app's logs | React (TypeScript), Django, PostgreSQL | done, tested live (2026-12-20) |
-| [feedback-insights-cloud-native](https://github.com/SziNo/feedback-insights-cloud-native) | a company's existing customer feedback, tagged by AI (sentiment, topics, urgency) and searchable with filters and trends, not a chatbot; Bedrock from a pod with Pod Identity, background processing, an HPA, GitOps on              | React, FastAPI, MySQL                  | done, tested live (2026-12-23) |
+| Project                                                                                   | What it adds on the platform                                                                                                                                                                                                                                                                | Stack                                   | Status                         |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------ |
+| [helpdesk-cloud-native](https://github.com/SziNo/helpdesk-cloud-native)                   | a ticketing app: the frontend on S3 + CloudFront, the API through a CloudFront VPC origin to an **internal** Gateway, RDS, External Secrets, a push deploy through CodeBuild inside the VPC, a Grafana dashboard from the app's logs                                                        | React (TypeScript), Django, PostgreSQL  | done, tested live (2026-12-20) |
+| [feedback-insights-cloud-native](https://github.com/SziNo/feedback-insights-cloud-native) | a company's existing customer feedback, tagged by AI (sentiment, topics, urgency) and searchable with filters and trends, not a chatbot; Bedrock from a pod with Pod Identity, background processing, an HPA, GitOps on                                                                     | React, FastAPI, MySQL                   | done, tested live (2026-12-23) |
+| [timeledger-cloud-native](https://github.com/SziNo/timeledger-cloud-native)               | a multi-tenant timesheet: sign-in by Cognito with the tenant in the access token, tenants kept apart by PostgreSQL row-level security, GitOps with no ECR at all; the furthest live test so far (Karpenter past two nodes and back, an alert caused on purpose, a rollback by `git revert`) | Angular, Spring Boot (Java), PostgreSQL | done, tested live (2026-12-27) |
 
 Each project keeps its own story in `docs/project-notes.md` (every step, decision and fix) and its check questions in
 `docs/project-questions.md`; the platform's learning material stays here.
@@ -51,10 +52,11 @@ terraform/
                    ServiceAccount), node-role (IAM role of a group of nodes)
 apps/              Empty in the template: your application goes here
 k8s/apps/          Your applications' Kubernetes manifests, one folder per app (Argo CD deploys them: see its README)
-k8s/examples/      Working examples to copy, applied by nothing, checked by CI: scaling/ (a Deployment with an HPA)
+k8s/examples/      Working examples to copy, applied by nothing, checked by CI: scaling/ (a Deployment with an HPA),
+                   loadtest/ (a k6 Job in the cluster)
 .github/workflows/ CI/CD: checks + plan on pull requests, apply with approval, reusable ECR image push
 scripts/           The whole lifecycle: github-setup, cost-estimate, apply-all, github-ci-secrets, smoke-test, teardown,
-                   cost-guardian
+                   cost-guardian; ui (Grafana, Argo CD), leftovers (what is left in AWS)
 docs/              Learning: the learning path (README), guides, notes, the permissions guide, check questions
 ```
 
@@ -297,7 +299,8 @@ git switch main && git pull
 
 Everything runs in temporary namespaces and is deleted at the end. `kubectl` works too: `kubectl get pods -A`.
 
-With `enable_observability = true`, Grafana is reachable only from your machine (no load balancer, no public URL):
+With `enable_observability = true`, Grafana is reachable only from your machine (no load balancer, no public URL).
+`./scripts/ui.sh grafana` does it in one step (the password, then the port-forward); by hand:
 
 ```bash
 terraform -chdir=terraform/platform output -raw grafana_admin_password   # the password (user: admin)
@@ -305,7 +308,8 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
 # open http://localhost:3000; Loki is already added as a data source (Explore -> Loki)
 ```
 
-With `enable_gitops = true`, the Argo CD UI the same way (the commands are also Terraform outputs):
+With `enable_gitops = true`, the Argo CD UI the same way (`./scripts/ui.sh argocd`; the commands are also Terraform
+outputs):
 
 ```bash
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo   # user: admin
@@ -325,7 +329,12 @@ the Gateway (the LB controller deletes its load balancer and security groups), `
 volumes, if on), `infra`, the state bucket. At the end it checks what could still cost money (instances, volumes, NAT
 gateways, Elastic IPs, load balancers). Your local files stay ready for the next run. "The tagging API still lists N
 resources" right after it is normal: that API forgets deleted resources only after a while, and the checks above it
-ask each service directly.
+ask each service directly. For the full picture, every kind of resource asked one by one (read-only, filtered on the
+project's names and tags, so a shared account's other users are never listed):
+
+```bash
+./scripts/leftovers.sh              # every section should say "none"
+```
 
 ### 9. Cost guardian (optional)
 
@@ -423,11 +432,13 @@ More in [docs/notes.md](docs/notes.md) (phase 6, "Useful commands").
 3. **Application code** in `apps/<app>/`, one folder per container image, each with a `Dockerfile`.
    Add every `<app>` to `ecr_repositories` (or set it to `[]` and push to GHCR, as the second project did).
 4. **Image builds:** a caller workflow per app (below). The image tag is the git commit SHA.
-5. **Project AWS resources** (database, buckets, queues, their security groups) in a **new root**, e.g.
+5. **Project AWS resources** (database, buckets, queues, their security groups) in a **new root**,
    `terraform/app/`: copy the shape of `terraform/infra/` (`versions.tf` with `backend "s3"` and its own
-   `key = "app/terraform.tfstate"`, `providers.tf`, variables, `terraform.tfvars.example`). A separate root keeps
-   the platform untouched and can be destroyed alone. Add it to `apply-all.sh` / `teardown.sh` (after platform /
-   before platform) and to the `validate` loop of `terraform-pr.yml`.
+   `key = "app/terraform.tfstate"`, `providers.tf`, variables, `terraform.tfvars.example`, a
+   `backend_override.tf.example`). A separate root keeps the platform untouched and can be destroyed alone. The
+   scripts and the CI already know it: `apply-all.sh` applies it after the platform once
+   `terraform/app/terraform.tfvars` exists (then force-syncs the ExternalSecrets), `teardown.sh` destroys it before
+   the Gateway (step 2b), and `terraform-pr.yml` validates it. Add your project's own checks to `apply-all.sh`.
 6. **AWS permissions for the pods** in that root: one `terraform/modules/pod-identity-role` call per ServiceAccount,
    with only the actions and resources that app needs (no `*`).
 7. **Kubernetes manifests** in `k8s/apps/<app>/` (the folder name is the namespace): Deployment (resource

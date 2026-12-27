@@ -47,10 +47,11 @@ module "gitops" {
   source = "./modules/gitops"
   count  = var.enable_gitops ? 1 : 0
 
-  settings = var.gitops
+  settings   = var.gitops
+  monitoring = var.enable_observability
 
-  # Argo CD runs on Karpenter nodes
-  depends_on = [module.karpenter]
+  # Argo CD runs on Karpenter nodes; with observability, its ServiceMonitor and alerts need the stack's CRDs first
+  depends_on = [module.karpenter, module.observability]
 }
 
 # Also in this root: gateway.tf (Envoy Gateway and the public Gateway), storage.tf (the default gp3 StorageClass)

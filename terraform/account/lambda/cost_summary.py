@@ -38,6 +38,16 @@ def scope_text():
     return f"tagged Project={PROJECT}" if COST_SCOPE == "tag" else f"in region {REGION}"
 
 
+def scope_note():
+    """One line for the mail: with COST_SCOPE=region the numbers are the whole region's, not only this project's."""
+    if COST_SCOPE == "tag":
+        return ""
+    return (
+        f"Scope: every cost of the account in {REGION} (COST_SCOPE=region), not only {PROJECT}: in a shared account "
+        "other people's resources are in these numbers too.\n"
+    )
+
+
 def weekly_costs():
     """{service: (this week, week before)} in USD, and whether AWS still calls the numbers estimated."""
     end = date.today()  # the End of the period is exclusive: today does not count yet
@@ -77,15 +87,26 @@ def table(costs):
 
 
 def summarize(cost_table, period):
+    shared = (
+        "The numbers are the whole region of a possibly SHARED account, not only this platform: a service the "
+        "platform does not use (for example Bedrock beyond a few cents) can be someone else's; say so instead of "
+        "explaining it.\n"
+        if COST_SCOPE == "region"
+        else ""
+    )
     prompt = (
         f"You help a DevOps engineer keep the AWS costs of a test EKS platform ('{PROJECT}') low. "
         "It is built for test runs of a few hours and destroyed after them; a week with no cost is normal.\n"
+        "What the platform already does, so never suggest it: its Karpenter nodes run on spot instances, it is "
+        "destroyed after every test, it has a budget alert. Its fixed parts: the EKS control plane, two small "
+        "on-demand system nodes, a NAT gateway, a load balancer.\n"
+        f"{shared}"
         f"Costs in USD, {scope_text()}: this week = {period[1]}..{period[2]}, week before = {period[0]}..{period[1]} "
         "(the last days can still change).\n\n"
         f"{cost_table}\n\n"
         f"Write in {LANGUAGE}, at most 6 short sentences, plain text without markdown: the total and its trend, the "
-        "biggest items, anything unusual, and one concrete saving idea for this kind of platform if there is one. "
-        "Use ONLY the numbers in the table, do not compute or invent new ones."
+        "biggest items, anything unusual, and one concrete saving idea only if the table shows a reason for it (no "
+        "general advice). Use ONLY the numbers in the table, do not compute or invent new ones."
     )
     bedrock = boto3.client("bedrock-runtime", region_name=REGION)
     response = bedrock.converse(
@@ -111,6 +132,7 @@ def handler(event, context):
     subject = f"[{PROJECT}] weekly cost summary {period[1]}..{period[2]}"
     body = (
         f"{summary}\n\n{cost_table}\n\n"
+        + scope_note()
         + ("Some days are still estimated by AWS: the numbers can change a little.\n" if estimated else "")
         + f"(cost guardian AI summary, {MODEL_ID}, {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC)\n"
     )

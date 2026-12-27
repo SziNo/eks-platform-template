@@ -374,6 +374,15 @@ kubectl auth can-i list secrets -A --as=system:serviceaccount:monitoring:kube-pr
 | EBS CSI logs: "could not find the requested resource (get volumesnapshot...)" | the `snapshot-controller` addon is not installed: noise, PVCs work                           |
 | the `monitoring` namespace hangs at destroy                                   | a finalizer of the operator's objects: the operator was removed first (the teardown order)   |
 
+### Alert rules: cause each one once
+
+A rule can be valid PromQL and still watch nothing. In the third project the rule "most requests are refused with
+401" never fired, even with only bad tokens coming in: Spring Security refuses a bad token in a filter, before a route
+is chosen, so the request metric records it with `uri="UNKNOWN"`, and the rule counted only `uri=~"/api.*"`. Rules on
+web frameworks' request metrics: a request refused before routing (401, 403, 404 for an unknown path) carries a
+placeholder route (`UNKNOWN`, `root`, `unmatched`), not the path. The test of a rule is to cause its problem on a live
+cluster and watch it go Pending, then Firing (Grafana: Alerting → Alert rules, the "Data source managed" part).
+
 ## More
 
 - `docs/notes.md`: "Phase 8: observability".

@@ -1,0 +1,38 @@
+# An EXAMPLE, applied by nothing: a k6 load test as a one-off Job in the cluster, to watch the HPA and Karpenter
+# work (guide 13, "Trying it under load"). Copy the folder, set the targets below, then:
+#   kubectl create namespace loadtest
+#   kubectl -n loadtest apply -k <the copied folder>
+#   kubectl -n loadtest logs -f job/load            # k6's summary at the end; --quiet hides the progress bar
+#   kubectl delete namespace loadtest               # afterwards: the Job, the ConfigMaps and the token are gone
+# CI renders it and checks it against the Kubernetes schemas (terraform-pr.yml, job helm-charts).
+# Not under k8s/apps/: Argo CD would deploy it, and run the load on every sync.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: loadtest
+    includeSelectors: false
+
+resources:
+  - job.yaml
+
+configMapGenerator:
+  # The k6 script (load.js, next to this file). A content hash in the name: a changed script is a new ConfigMap.
+  - name: load-script
+    files:
+      - load.js
+  # What to load, and how hard. TARGET_URLS: one or more GET URLs, comma separated. Inside the cluster, a Service's
+  # name skips CloudFront and the Gateway: the pods get the whole load (Timeledger: http://api.timeledger.svc.cluster.local/api/me).
+  - name: load-settings
+    literals:
+      - TARGET_URLS=http://example.example.svc.cluster.local/
+      - VUS=20 # virtual users, each sending its requests one after the other
+      - DURATION=3m
+
+# An API behind a sign-in needs a token. Not in git: a Secret made by hand (optional in job.yaml), e.g. Cognito:
+#   kubectl -n loadtest create secret generic load-token \
+#     --from-literal=TOKEN_URL=https://<domain>.auth.<region>.amazoncognito.com/oauth2/token \
+#     --from-literal=CLIENT_ID=<the app client id> --from-literal=REFRESH_TOKEN=<a refresh token>
+# The refresh token must come from a sign-in nobody else uses (a private browser window, closed at once): with
+# refresh token rotation every refresh token works once, and an app in a browser would use it first (invalid_grant).

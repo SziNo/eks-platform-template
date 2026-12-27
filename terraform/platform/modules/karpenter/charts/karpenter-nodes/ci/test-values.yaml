@@ -11,5 +11,6 @@ tags:
 nodePool:
   capacityTypes: [spot, on-demand]
   instanceCategories: [c, m, t]
+  excludedInstanceSizes: [nano, micro, small]
   cpuLimit: "16"
   memoryLimit: 64Gi

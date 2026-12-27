@@ -9,5 +9,6 @@ tags: {}
 nodePool:
   capacityTypes: []
   instanceCategories: []
+  excludedInstanceSizes: []
   cpuLimit: ""
   memoryLimit: ""

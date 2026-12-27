@@ -1,0 +1,61 @@
+# The load: one k6 pod, run once. Its CPU request is real: k6 needs about one core for a few thousand requests a
+# second, and Karpenter may start a node for it (that node goes again after the test: consolidation).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load
+spec:
+  backoffLimit: 0 # a failed load test is read, not repeated
+  ttlSecondsAfterFinished: 3600 # its log can be read for an hour
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: load
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false # k6 never calls the Kubernetes API
+      nodeSelector:
+        node-role: apps
+      securityContext:
+        runAsNonRoot: true # the "restricted" pod security level of the project namespaces
+        runAsUser: 12345 # the image's own user
+        runAsGroup: 12345
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: k6
+          # Pinned by digest, as every image of the template. Update both together:
+          #   docker run --rm grafana/k6:latest version                                     -> the version
+          #   docker buildx imagetools inspect grafana/k6:<version> | grep -m1 '^Digest'   -> the digest
+          image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+          args: ["run", "--quiet", "/scripts/load.js"]
+          envFrom:
+            - configMapRef:
+                name: load-settings
+            - secretRef:
+                name: load-token
+                optional: true # an open API needs no token
+          resources:
+            requests:
+              cpu: "1"
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: load-script
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

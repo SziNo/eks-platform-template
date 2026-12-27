@@ -1353,3 +1353,75 @@ also the emptiest, so 2 - 2 = 0 and the rule is kept. No pod waits, so Karpenter
 counts the emptiest as 0 while there are fewer than 2 nodes: the second pod waits and Karpenter adds a node.
 
 </details>
+
+**15.11 (build)** After a load test the HPA is back at 2 pods, but the four Karpenter nodes are still there 8 minutes
+later, with `consolidateAfter: 1m`. Is consolidation broken?
+
+<details><summary>Answer</summary>
+
+Probably not. `consolidateAfter` is when a node may first be considered; Karpenter then simulates where its pods
+would go, and its default disruption budget lets it take one node at a time. In the third project the first node went
+about 10 minutes after the scale-down. `kubectl get events -A | grep -i -E 'consolidat|disrupt'` shows its decisions:
+"Unconsolidatable" with a reason, or "disrupting node(s)".
+
+</details>
+
+**15.12 (build)** Which nodes does Karpenter remove first: the oldest or the newest?
+
+<details><summary>Answer</summary>
+
+Neither by age: the ones cheapest to empty. In the third project the two new nodes held one API pod each, the old ones
+the platform's pods (Prometheus and Loki with EBS volumes, Argo CD, External Secrets). Moving one pod disrupts less
+than moving six, and a pod with an EBS volume can only go to a node in the same zone.
+
+</details>
+
+## 16. Lessons from the third project
+
+**16.1 (build)** The ApplicationSet now retries a failed sync without a count limit. Why was 10 tries not enough, and
+what keeps an endless retry from being a silent failure?
+
+<details><summary>Answer</summary>
+
+The third project's first sync passed at the 9th of 10 tries: a secret got its value only after a failed apply, and
+External Secrets waited longer after every failure (128 s, 256 s, ...), so the Sync hooks waited for their Secret. Any
+number can be hit. With observability on, Argo CD's metrics feed two alerts, `ArgoCdAppNotSynced` and
+`ArgoCdAppUnhealthy`, after 30 minutes: a stuck app is visible. And `apply-all.sh` force-syncs the ExternalSecrets
+right after the app root, so the late secret is read at once.
+
+</details>
+
+**16.2 (build)** An alert rule is valid PromQL, the dashboard shows the app's traffic, yet the rule never fired while
+only bad tokens came in. What do you check?
+
+<details><summary>Answer</summary>
+
+What the metric records for the requests that should trigger it: `sum by (uri, status) (rate(...[5m]))` in Explore.
+A framework that refuses a request before routing (Spring Security's 401) records a placeholder route
+(`uri="UNKNOWN"`), so a filter on `uri=~"/api.*"` drops exactly those requests. The lesson: cause the problem once on a
+live cluster and watch the rule go Pending, then Firing.
+
+</details>
+
+**16.3 (build)** Right after the teardown, the tagging API still lists instances, volumes and a user pool of the
+project. Is something left?
+
+<details><summary>Answer</summary>
+
+Not necessarily: the tagging API forgets deleted resources hours later. Ask each service directly:
+`./scripts/leftovers.sh` does it for every kind of resource, read-only, filtered on the project's names and tags. In
+the third project the tagging API listed 40 entries, and every service answered "none".
+
+</details>
+
+**16.4 (build)** The weekly cost summary advised spot instances and explained a Bedrock cost the project never had.
+What was wrong with the input, not the model?
+
+<details><summary>Answer</summary>
+
+The model did not know what the platform already does (the Karpenter nodes are spot), so it gave general advice; and
+with `cost_scope = "region"` the numbers are the whole region's, other users of a shared account included. The prompt
+now lists what the platform does and asks for advice only from the table, and the mail says when the numbers are the
+region's.
+
+</details>

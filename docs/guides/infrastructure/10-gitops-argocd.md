@@ -232,8 +232,8 @@ spec:
         automated:
           prune: true                            # removed from git → removed from the cluster
           selfHeal: true                         # changed by hand → changed back
-        retry:                                   # a failed sync again: 10 s, 20 s, 40 s ... at most 3 min, 10 times
-          limit: 10
+        retry:                                   # a failed sync again: 10 s, 20 s, 40 s ... then every 3 min
+          limit: -1                              # no count limit (the ArgoCdApp* alerts say when it is stuck)
           backoff: { duration: 10s, factor: 2, maxDuration: 3m }
         syncOptions:
           - CreateNamespace=true
@@ -250,10 +250,16 @@ spec:
 - **The git directory generator:** every folder under `k8s/apps/` becomes one Application, named after the folder,
   deployed into a namespace of the same name. A new app is a new folder; a deleted folder deletes the app (the
   finalizer removes its objects; the namespace stays, empty).
-- **`retry`, about 20 minutes:** automated sync does not try a failed sync of the same commit again by itself, and
-  Argo CD's default retry (5 tries in a few minutes) is short for a fresh lab. An app's first sync can wait on
+- **`retry`, without a count limit:** automated sync does not try a failed sync of the same commit again by itself,
+  and Argo CD's default retry (5 tries in a few minutes) is short for a fresh lab. An app's first sync can wait on
   something Terraform is still building: in the second project the ExternalSecret of the database failed until RDS
-  was ready (about 10 minutes), and the sync gave up for good. With the retry it heals by itself.
+  was ready (about 10 minutes). A limit of 10 tries (about 20 minutes) came next, and the third project's first sync
+  passed at the 9th: a secret got its value late, and External Secrets waits longer after every failure. So no count
+  limit, at most 3 minutes between two tries, and `apply-all.sh` force-syncs the ExternalSecrets after the app root.
+- **A stuck app is not quiet:** with `enable_observability = true` Argo CD's application controller exposes its
+  metrics (a ServiceMonitor), and two alerts watch `argocd_app_info`: `ArgoCdAppNotSynced` and `ArgoCdAppUnhealthy`,
+  after 30 minutes. They live in Argo CD's own chart values (`modules/gitops/main.tf`), added only with
+  observability: without it the ServiceMonitor and PrometheusRule CRDs do not exist.
 - **`restricted` on every project namespace:** the labels come from here, not from git, so an app folder cannot lower
   them. A pod that asks for root, privilege escalation or capabilities is refused when it is created. The platform's
   own namespaces are Terraform's, with their own levels.

@@ -21,12 +21,13 @@ variable "chart_version" {
 variable "node_pool" {
   description = "What nodes Karpenter may launch (EC2NodeClass + NodePool of the local chart)."
   type = object({
-    ami_alias           = string       # e.g. "bottlerocket@latest" (production: pin a version)
-    data_volume_size_gb = number       # Bottlerocket data volume (/dev/xvdb): container images
-    capacity_types      = list(string) # "spot", "on-demand"
-    instance_categories = list(string) # e.g. ["c", "m", "t"]
-    cpu_limit           = number       # max vCPUs of ALL nodes of the pool together
-    memory_limit_gi     = number       # max memory (GiB) of ALL nodes of the pool together
+    ami_alias               = string       # e.g. "bottlerocket@latest" (production: pin a version)
+    data_volume_size_gb     = number       # Bottlerocket data volume (/dev/xvdb): container images
+    capacity_types          = list(string) # "spot", "on-demand"
+    instance_categories     = list(string) # e.g. ["c", "m", "t"]
+    cpu_limit               = number       # max vCPUs of ALL nodes of the pool together
+    memory_limit_gi         = number       # max memory (GiB) of ALL nodes of the pool together
+    excluded_instance_sizes = list(string) # the root's default already applied: ["nano", "micro", "small"]
   })
 
   validation {

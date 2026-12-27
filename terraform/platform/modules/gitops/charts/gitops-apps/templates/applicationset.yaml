@@ -39,13 +39,15 @@ spec:
         automated:
           prune: true    # removed from git -> removed from the cluster
           selfHeal: true # changed by hand -> changed back
-        # A failed sync is tried again, for about 20 minutes: 10 s, 20 s, 40 s, ... then every 3 minutes, 10 times.
+        # A failed sync is tried again without a count limit: 10 s, 20 s, 40 s, ... then every 3 minutes.
         # Argo CD's own default (5 tries in a few minutes) is too short for a fresh lab: an app's first sync can
-        # wait on something Terraform is still building (Feedback Insights, live test: its ExternalSecret db
-        # failed until RDS was ready, about 10 minutes, and the sync gave up). Automated sync never retries a
-        # failed sync of the same commit on its own: without this, only a new commit or a sync by hand helps.
+        # wait on something Terraform is still building (Feedback Insights: RDS, about 10 minutes). A limit of 10
+        # (about 20 minutes) was not enough either: in Timeledger's live test a secret got its value late, External
+        # Secrets backed off, and the sync passed at the 9th try. Automated sync never retries a failed sync of the
+        # same commit on its own: without this, only a new commit or a sync by hand helps. A really broken app is
+        # not quiet for ever: the ArgoCdApp* alerts (modules/gitops/main.tf, with observability) fire after 30 minutes.
         retry:
-          limit: 10
+          limit: -1 # no count limit; maxDuration below caps the wait between two tries
           backoff:
             duration: 10s
             factor: 2

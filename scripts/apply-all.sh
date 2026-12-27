@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # ==========================================================================================
-# Build the whole environment: bootstrap -> infra -> (GitHub CI) -> platform.
+# Build the whole environment: bootstrap -> infra -> (GitHub CI) -> platform -> app.
+# app (terraform/app: a project's own AWS parts, e.g. a database, a CDN, secrets) only if
+# terraform/app/terraform.tfvars exists. The template has no app root: it builds the platform alone.
 # Every root: plan to a file, you see it, you approve it, exactly that plan is applied (no auto-approve).
 # Safe to run again: Terraform does not create what already exists, so after a failure just start it again.
 # Needs: terraform, aws (logged in), kubectl, helm, jq, curl, git; gh only for the CI step.
-# Before: terraform.tfvars in all three roots (from the *.example files), scripts/github-setup.sh once.
+# Before: terraform.tfvars in the roots (from the *.example files), scripts/github-setup.sh once.
 #
 # Usage:  ./scripts/apply-all.sh
 # Then:   ./scripts/smoke-test.sh     and at the end     ./scripts/teardown.sh
@@ -14,6 +16,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 BOOTSTRAP="$TF_DIR/bootstrap"
 INFRA="$TF_DIR/infra"
 PLATFORM="$TF_DIR/platform"
+APP="$TF_DIR/app"
+# The project's own root takes part only when it is configured. Decided once, here: every later step asks $with_app.
+with_app=false
+[ -f "$APP/terraform.tfvars" ] && with_app=true
 
 # ---------- 0. Preconditions: everything that would otherwise fail in the middle of a 20-minute apply ----------
 log "Checks"
@@ -28,13 +34,20 @@ done
 project=$(tfvar "$BOOTSTRAP/terraform.tfvars" project_name)
 owner=$(tfvar "$BOOTSTRAP/terraform.tfvars" owner)
 region=$(tfvar "$BOOTSTRAP/terraform.tfvars" region)
-for dir in "$INFRA" "$PLATFORM"; do
+roots_to_compare=("$INFRA" "$PLATFORM")
+[ "$with_app" = true ] && roots_to_compare+=("$APP")
+for dir in "${roots_to_compare[@]}"; do
   for name in project_name owner region; do
     [ "$(tfvar "$dir/terraform.tfvars" "$name")" = "$(tfvar "$BOOTSTRAP/terraform.tfvars" "$name")" ] \
       || fail "$name differs in $dir/terraform.tfvars and terraform/bootstrap/terraform.tfvars"
   done
 done
 info "project: $project, owner: $owner, region: $region"
+if [ "$with_app" = true ]; then
+  info "the project's own root (terraform/app) is configured: it is built after the platform"
+else
+  info "no terraform/app/terraform.tfvars: the platform only"
+fi
 
 # Without an access entry for you, kubectl gets 401 after the apply (md 7). SSO session ARNs look
 # different from the role ARN in the tfvars, so only a warning.
@@ -65,6 +78,15 @@ if command -v gh > /dev/null && gh auth status > /dev/null 2>&1; then
   fi
 else
   info "gh is not available: github_oidc_subject_prefix is not compared with GitHub"
+fi
+
+# The app root's settings that must agree with the other roots. Checked now, not after a 20-minute infra apply.
+# A project adds its own checks here (for example: an internal Gateway for a CloudFront VPC origin, GitOps on when
+# Argo CD deploys the app).
+if [ "$with_app" = true ] && grep -Eq '^[[:space:]]*github_oidc_subject_prefix[[:space:]]*=' "$APP/terraform.tfvars"; then
+  # A role of the app root that GitHub assumes (e.g. a frontend deploy) trusts the same subject as infra's CI roles
+  [ "$(tfvar "$APP/terraform.tfvars" github_oidc_subject_prefix)" = "$oidc_prefix" ] \
+    || fail "github_oidc_subject_prefix differs in terraform/app and terraform/infra: the app's role would refuse GitHub's tokens"
 fi
 
 # Elastic IPs: one per NAT gateway, and the quota (5 per region by default) is shared by the whole AWS account.
@@ -100,7 +122,12 @@ fi
 check_ci_tfvars_copy
 
 log "Cost (scripts/cost-estimate.sh: from the switches in the tfvars, prices of live test 2)"
-"$SCRIPT_DIR/cost-estimate.sh"
+# With an app root: one more Karpenter node for the app's pods (a guess: change --app-nodes to your app's size)
+if [ "$with_app" = true ]; then
+  "$SCRIPT_DIR/cost-estimate.sh" --app-nodes 1
+else
+  "$SCRIPT_DIR/cost-estimate.sh"
+fi
 if cost_guardian_installed; then
   info "cost guardian: installed (it mails you if the environment is left running)"
 else
@@ -115,8 +142,10 @@ tf_apply bootstrap
 bucket=$(tf bootstrap output -raw state_bucket_name)
 
 # ---------- Switch infra and platform to the remote state ----------
-log "Remote state for infra and platform (bucket from the bootstrap output)"
-for root in infra platform; do
+remote_roots=(infra platform)
+[ "$with_app" = true ] && remote_roots+=(app)
+log "Remote state for ${remote_roots[*]} (bucket from the bootstrap output)"
+for root in "${remote_roots[@]}"; do
   dir="$TF_DIR/$root"
   if [ -f "$dir/backend_override.tf" ]; then
     # Local mode is for plans only. If something was APPLIED in it, deleting the override would lose
@@ -169,19 +198,58 @@ gateway=$(kubectl -n gateway get gateway -o jsonpath='{.items[0].metadata.name}'
 kubectl -n gateway wait "gateway/$gateway" --for=condition=Programmed --timeout=10m
 address=$(kubectl -n gateway get gateway "$gateway" -o jsonpath='{.status.addresses[0].value}')
 
-# ---------- 5. Summary ----------
+# ---------- 5. app: the project's own AWS parts (only with terraform/app/terraform.tfvars) ----------
+# After the platform, because an app root usually READS what the platform made (the cluster, the Gateway's NLB).
+# With GitOps, Argo CD is already running: app manifests that need this root (an ExternalSecret needs its secret)
+# fail their first sync and succeed on a later one (the ApplicationSet retries).
+if [ "$with_app" = true ]; then
+  app_cluster=$(tfvar "$APP/terraform.tfvars" cluster_name)
+  [ -z "$app_cluster" ] || [ "$app_cluster" = "$cluster" ] \
+    || fail "cluster_name in terraform/app/terraform.tfvars ($app_cluster) differs from the infra output ($cluster)"
+  tf_apply app
+  info "elapsed: $(elapsed)"
+
+  # External Secrets waits longer after every failure (128 s, 256 s, ...). A secret that got its value only now
+  # (this root) would be read again many minutes later, and Argo CD's sync waits for it (Timeledger's live test: it
+  # passed at the 9th retry). Ask every ExternalSecret to read again now.
+  if kubectl get crd externalsecrets.external-secrets.io > /dev/null 2>&1; then
+    log "External Secrets: every ExternalSecret reads its secret again now (force-sync)"
+    kubectl get externalsecrets --all-namespaces -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' |
+      while read -r es_ns es_name; do
+        [ -n "$es_name" ] || continue
+        kubectl -n "$es_ns" annotate externalsecret "$es_name" force-sync="$(date +%s)" --overwrite > /dev/null
+        info "$es_ns/$es_name"
+      done
+  fi
+
+  # A role or a value the CI needs may come from this root's outputs: github-ci-secrets.sh can run again.
+  if command -v gh > /dev/null && confirm "Run scripts/github-ci-secrets.sh again (the app root's values, if your project sets any)?"; then
+    "$SCRIPT_DIR/github-ci-secrets.sh"
+  fi
+fi
+
+# ---------- 6. Summary ----------
 log "Done in $(elapsed)"
 kubectl get nodes -o wide
 echo
 echo "Pods that are not Running / Completed (should be empty):"
 kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded
 echo
-info "Gateway '$gateway': http://$address  (DNS of a new NLB can take a few minutes)"
+if [ "$(gateway_scheme "$gateway")" = "internal" ]; then
+  # An internal NLB has private addresses only: it answers only inside the VPC (the smoke test calls it from a pod)
+  info "Gateway '$gateway': http://$address  (internal: reachable only inside the VPC)"
+else
+  info "Gateway '$gateway': http://$address  (DNS of a new NLB can take a few minutes)"
+fi
 # The optional stacks have no public endpoint: how to reach them (the commands are Terraform outputs)
 if [ "$(tfvar_raw "$PLATFORM/terraform.tfvars" enable_observability)" = "true" ]; then
   info "Grafana: $(tf platform output -raw grafana_port_forward)   (user admin, password: terraform -chdir=terraform/platform output -raw grafana_admin_password)"
 fi
 if [ "$(tfvar_raw "$PLATFORM/terraform.tfvars" enable_gitops)" = "true" ]; then
   info "Argo CD: $(tf platform output -raw argocd_port_forward)   (user admin, password: $(tf platform output -raw argocd_admin_password_command))"
+fi
+if [ "$with_app" = true ]; then
+  info "The app root's outputs:"
+  tf app output | sed 's/^/      /'
 fi
 info "Next: ./scripts/smoke-test.sh, and at the end ./scripts/teardown.sh"

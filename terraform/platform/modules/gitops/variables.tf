@@ -8,3 +8,8 @@ variable "settings" {
     extra_denied_namespaces = list(string) # the root's default ([]) already applied
   })
 }
+variable "monitoring" {
+  description = "Observability is on: Argo CD's metrics, a ServiceMonitor and the ArgoCdApp* alerts (the CRDs exist only then)."
+  type        = bool
+  default     = false
+}

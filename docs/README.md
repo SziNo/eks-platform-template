@@ -101,8 +101,8 @@ Reading is half of it. Build the environment once, from your own repo, following
 2. `./scripts/apply-all.sh`: read every plan before you answer `y`. Count what is created, and find it in the guides.
 3. `./scripts/smoke-test.sh`: then the guides' "Check it" commands, topic by topic.
 4. Break something on purpose (one thing at a time), find it with the "When it fails" tables, fix it.
-5. Optional, with an app deployed: the load test of guide 13 ("Check it"). Watch the HPA add pods and Karpenter add
-   a node, then both go back.
+5. Optional, with an app deployed: the load test of guide 13 ("Trying it under load"). Watch the HPA add pods and
+   Karpenter add a node, then both go back. The whole acceptance list: [scripts 03](guides/scripts/03-live-test.md).
 6. `./scripts/teardown.sh`: read its output; every step is explained in the scripts guide.
 
 The cost guardian (`./scripts/cost-guardian.sh apply`, README step 9) mails you if you forget the last step.

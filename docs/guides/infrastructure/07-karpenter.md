@@ -249,10 +249,11 @@ resource "helm_release" "nodes" {
     dataVolumeSize = "${var.node_pool.data_volume_size_gb}Gi"
     tags           = var.resource_tags
     nodePool = {
-      capacityTypes      = var.node_pool.capacity_types
-      instanceCategories = var.node_pool.instance_categories
-      cpuLimit           = tostring(var.node_pool.cpu_limit)
-      memoryLimit        = "${var.node_pool.memory_limit_gi}Gi"
+      capacityTypes         = var.node_pool.capacity_types
+      instanceCategories    = var.node_pool.instance_categories
+      excludedInstanceSizes = var.node_pool.excluded_instance_sizes # default ["nano", "micro", "small"]
+      cpuLimit              = tostring(var.node_pool.cpu_limit)
+      memoryLimit           = "${var.node_pool.memory_limit_gi}Gi"
     }
   })]
   depends_on = [
@@ -325,7 +326,7 @@ spec:
           values: ["4"]
         - key: karpenter.k8s.aws/instance-size
           operator: NotIn
-          values: ["nano", "micro", "small"]                          # 4-11 pods only: the DaemonSets take half
+          values: {{ toJson .Values.nodePool.excludedInstanceSizes }} # nano, micro, small: 4-11 pods only, the DaemonSets take half
       expireAfter: 720h                 # every node replaced after 30 days: fresh AMIs
   limits:
     cpu: {{ required "nodePool.cpuLimit is required" .Values.nodePool.cpuLimit | quote }}

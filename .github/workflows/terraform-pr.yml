@@ -43,10 +43,12 @@ jobs:
       - name: terraform fmt
         run: terraform fmt -check -recursive -diff terraform
 
-      # -backend=false: no state access needed for validate, so no AWS credentials either
+      # -backend=false: no state access needed for validate, so no AWS credentials either.
+      # app: a project's own root, if the repository has one (the template has none).
       - name: terraform validate (every root)
         run: |
-          for root in bootstrap infra platform account; do
+          for root in bootstrap infra platform account app; do
+            [ -d "terraform/$root" ] || continue
             echo "::group::terraform/$root"
             terraform -chdir="terraform/$root" init -backend=false -input=false
             terraform -chdir="terraform/$root" validate
@@ -78,6 +80,8 @@ jobs:
       # The JSON schemas of CRDs (ExternalSecret, HTTPRoute) for kubeconform: the datreeio/CRDs-catalog, pinned to a
       # commit (a moving branch could change what the check accepts). Update: gh api repos/datreeio/CRDs-catalog/commits/main --jq .sha
       CRDS_CATALOG_REF: 949aa8790a8382b195262b7b0655f7c91989fb62
+      # The downloaded schemas, kept between runs (actions/cache below): .github/scripts/kubeconform-dir.sh
+      SCHEMA_CACHE: ${{ github.workspace }}/../kubeconform-schemas
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,6 +120,14 @@ jobs:
           echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tgz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/kubeconform.tgz" -C "$RUNNER_TEMP" kubeconform
 
+      # The schemas of THIS Kubernetes version and CRD catalog commit: downloaded once, then read from the cache.
+      # A new version or catalog commit is a new key, so a new set. Saved only when the job succeeds.
+      - name: kubeconform schemas (cached)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCHEMA_CACHE }}
+          key: kubeconform-schemas-${{ env.KUBERNETES_VERSION }}-${{ env.CRDS_CATALOG_REF }}
+
       # Every folder under k8s/examples/ is a Kustomize folder: rendered (kubectl is on GitHub's image) and checked
       # against the schemas, so an example cannot silently stop working with the cluster's version.
       - name: k8s examples (kustomize + kubeconform)
@@ -123,8 +135,7 @@ jobs:
           shopt -s nullglob
           for dir in k8s/examples/*/; do
             echo "::group::$dir"
-            kubectl kustomize "$dir" | "$RUNNER_TEMP/kubeconform" -strict -summary -output pretty \
-              -kubernetes-version "$KUBERNETES_VERSION" -schema-location default
+            .github/scripts/kubeconform-dir.sh "$dir"
             echo "::endgroup::"
           done
 
@@ -136,8 +147,7 @@ jobs:
           shopt -s nullglob
           for dir in k8s/apps/*/ k8s/jobs/*/; do
             echo "::group::$dir"
-            kubectl kustomize "$dir" | "$RUNNER_TEMP/kubeconform" -strict -summary -output pretty \
-              -kubernetes-version "$KUBERNETES_VERSION" -schema-location default \
+            .github/scripts/kubeconform-dir.sh "$dir" \
               -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRDS_CATALOG_REF}/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
             echo "::endgroup::"
           done
@@ -213,7 +223,7 @@ jobs:
 
       # OIDC: GitHub token (sub = repo:<owner>/<repo>:pull_request) -> STS -> temporary credentials of gha-plan.
       # The role ARN is a secret because it contains the account ID.
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_PLAN_ARN }} # zizmor: ignore[secrets-outside-env]
           aws-region: ${{ vars.AWS_REGION }}

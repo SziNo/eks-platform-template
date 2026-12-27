@@ -73,10 +73,11 @@ resource "helm_release" "nodes" {
     tags           = var.resource_tags # Project, Owner: on the instances and their volumes
 
     nodePool = {
-      capacityTypes      = var.node_pool.capacity_types
-      instanceCategories = var.node_pool.instance_categories
-      cpuLimit           = tostring(var.node_pool.cpu_limit)
-      memoryLimit        = "${var.node_pool.memory_limit_gi}Gi"
+      capacityTypes         = var.node_pool.capacity_types
+      instanceCategories    = var.node_pool.instance_categories
+      excludedInstanceSizes = var.node_pool.excluded_instance_sizes
+      cpuLimit              = tostring(var.node_pool.cpu_limit)
+      memoryLimit           = "${var.node_pool.memory_limit_gi}Gi"
     }
   })]
 

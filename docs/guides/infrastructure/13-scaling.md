@@ -132,8 +132,13 @@ spec:
 ### What the platform already gives
 
 - **metrics-server** is always on (an EKS addon, guide 08): without it the HPA silently never scales.
-- **Karpenter's NodePool** (guide 07) consolidates empty or underused nodes after a minute, so the nodes go away when
-  the HPA scales down.
+- **Karpenter's NodePool** (guide 07) consolidates empty or underused nodes, so the nodes go away when the HPA scales
+  down. `consolidateAfter: 1m` is when a node may first be looked at, not when it goes: in the third project's live
+  test the first node went about 10 minutes after the HPA's scale-down, then the next (its default disruption budget
+  takes one node at a time), and it chose the nodes cheapest to empty (one API pod each), not the oldest.
+- **Pods per node:** the VPC CNI gives a medium 17 pods, and the DaemonSets take about 6 of them. A project with many
+  small pods excludes the size (`karpenter_node_pool.excluded_instance_sizes`, e.g. `["nano", "micro", "small",
+"medium"]`): in the third project a platform node already held 14 pods.
 - **The `limits`** of the NodePool (`node_pool.cpu_limit` and `node_pool.memory_limit_gi` in the platform's tfvars)
   are the cost ceiling of the whole thing.
 
@@ -200,26 +205,42 @@ kubectl top pods -n <app>                         # metrics-server answers: the 
 kubectl get hpa -n <app>                          # TARGETS like 12%/70%; <unknown> = no requests or no metrics
 kubectl describe hpa <name> -n <app>              # the events: every decision with its reason
 
-# A load test from inside the cluster (in a second terminal), then watch the HPA, the pods and the nodes:
+# A quick load from inside the cluster (in a second terminal), then watch the HPA, the pods and the nodes:
 kubectl run load -n <app> --rm -it --image=busybox:1.37 --restart=Never -- \
   /bin/sh -c 'while true; do wget -q -O- http://<service>:<port>/ > /dev/null; done'
 kubectl get hpa,pods -n <app> -w
 kubectl get nodeclaims -w                         # Karpenter: a new node when the pods do not fit
 ```
 
-Stop the load (Ctrl+C): after about 5 minutes the HPA removes one pod a minute, and Karpenter removes the emptied node
-about a minute later.
+Stop the load (Ctrl+C): after the scale-down window (5 minutes in the example) the HPA removes one pod a minute, and
+Karpenter removes the emptied nodes some minutes later.
+
+### Trying it under load
+
+A real load test, with numbers at the end: [k8s/examples/loadtest](../../../k8s/examples/loadtest) is a k6 Job (the
+targets, the users and the time in a ConfigMap; a token for an API behind a sign-in exchanged in `setup()`, right
+before the load). The third project's run, 60 users for 4 minutes against its API's Service: 434,819 requests, 0
+failed, the HPA 2 → 6, Karpenter 2 → 4 apps nodes in about a minute, and back. Two things to know:
+
+- **The token:** a refresh token for a load test comes from its own sign-in (a private browser window, closed at
+  once). With refresh token rotation every refresh token works once, and an app open in a browser renews first: the
+  load test then gets `invalid_grant`.
+- **Karpenter's log** may say "pod(s) have a preferred TopologySpreadConstraint which can prevent consolidation": a
+  `ScheduleAnyway` spread counts as a rule in its simulation. It slowed nothing there; with many such pods, prefer the
+  spread by node as the only rule.
 
 ## When it fails
 
-| What you see                                         | Why                                                                        | Fix                                                                                              |
-| ---------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `TARGETS <unknown>/70%`                              | a container without a CPU request, or metrics-server not answering         | requests on **every** container (sidecars too); `kubectl top pods`                               |
-| the count jumps back to 2 at every deploy            | `replicas` in the manifest                                                 | remove it (and see the trap below)                                                               |
-| new pods `Pending`, no new node                      | the NodePool's `limits` reached, or the `nodeSelector` matches no NodePool | `kubectl get nodepool default -o yaml` (status.resources vs spec.limits); `kubectl describe pod` |
-| the count goes up and down every few minutes         | no `behavior`, a too short scale-down window                               | `scaleDown.stabilizationWindowSeconds: 300`, one pod a minute                                    |
-| it never scales above 1 pod per node                 | a required pod anti-affinity by hostname, more pods than nodes             | a topology spread (`maxSkew: 1`) instead: it allows 2 and 1, an anti-affinity only 1             |
-| scales on CPU, but the app is slow on something else | the bottleneck is not CPU (the database, a queue, memory)                  | a different metric: memory, or custom metrics (KEDA, Prometheus Adapter): a later add-on         |
+| What you see                                         | Why                                                                               | Fix                                                                                               |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `TARGETS <unknown>/70%`                              | a container without a CPU request, or metrics-server not answering                | requests on **every** container (sidecars too); `kubectl top pods`                                |
+| the count jumps back to 2 at every deploy            | `replicas` in the manifest                                                        | remove it (and see the trap below)                                                                |
+| new pods `Pending`, no new node                      | the NodePool's `limits` reached, or the `nodeSelector` matches no NodePool        | `kubectl get nodepool default -o yaml` (status.resources vs spec.limits); `kubectl describe pod`  |
+| the count goes up and down every few minutes         | no `behavior`, a too short scale-down window                                      | `scaleDown.stabilizationWindowSeconds: 300`, one pod a minute                                     |
+| it never scales above 1 pod per node                 | a required pod anti-affinity by hostname, more pods than nodes                    | a topology spread (`maxSkew: 1`) instead: it allows 2 and 1, an anti-affinity only 1              |
+| nodes stay after the scale-down for 10-20 minutes    | consolidation checks and simulates first, and takes one node at a time            | wait; `kubectl get events -A \| grep -i -E 'consolidat\|disrupt'` says what it decided and why    |
+| pods stopping show `Error`                           | exit code 143 (SIGTERM): a clean stop, Kubernetes calls any non-zero exit `Error` | nothing; only 137 (SIGKILL after the grace period) needs a longer `terminationGracePeriodSeconds` |
+| scales on CPU, but the app is slow on something else | the bottleneck is not CPU (the database, a queue, memory)                         | a different metric: memory, or custom metrics (KEDA, Prometheus Adapter): a later add-on          |
 
 ### The trap: removing `replicas` from a Deployment that had it
 

@@ -1297,17 +1297,62 @@ notes: `docs/project-notes.md` in that repository.
   line is then `(The AI summary failed: ...)`), so "a mail arrived" alone proves nothing; and an Anthropic model may ask
   for Bedrock's one-time use case form. The tfvars example names both, and Amazon Nova as a model with no form.
 
-**Not tested live yet** (the next live run with the cost guardian and GitOps on checks them): the summary's new
-Bedrock policy, `ecr_repositories = []` with a real apply, `extra_denied_namespaces` in the AppProject, and Karpenter
-starting a second node for `minDomains: 2`. Each is
-small and was checked with `terraform validate`, `helm template` and the CI.
+**Tested live in the third project** (2026-12-27): the summary's Bedrock policy (Amazon Nova Lite, mail sent),
+`ecr_repositories = []` with a real apply, `extra_denied_namespaces` in the AppProject (`external-secrets` denied),
+and Karpenter starting a second node for `minDomains: 2`. All four held.
 
-## Next: the third project
+## The third project: timeledger-cloud-native
 
-Timeledger: Angular, Java (Spring Boot), PostgreSQL. A multi-tenant time tracking SaaS: OIDC sign-in (the JWT checked
-at the Gateway and in the app), and the tenants kept apart by PostgreSQL row level security. The app is built first;
-its platform repository comes from this template, after this pull request.
+Built on this template from 2026-12-24 to 2026-12-27 and tested live end to end: a multi-tenant timesheet (Angular,
+Spring Boot, PostgreSQL 18 on RDS) with sign-in by Cognito (the tenant in the access token, rotating refresh tokens),
+tenants kept apart by row-level security, GitOps with no ECR at all, and the furthest platform test so far: a k6 load
+took the API from 2 to 6 pods and Karpenter from 2 to 4 apps nodes and back (consolidation, the PDB held), an alert
+caused on purpose, a deploy and a rollback by `git revert` (3 min 22 s), then a teardown checked by every service. Its
+own notes: `docs/project-notes.md` in that repository (phase H has the 23 points with their results).
 
+**What it gave back to the platform** (this pull request):
+
+| Found in the project                                                                                                          | The platform's change                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| the first sync passed only at retry 9 of 10: a secret got its value late, and External Secrets backed off (128 s, 256 s, ...) | the ApplicationSet retries without a count limit (`limit: -1`; still at most 3 minutes between tries)                                                        |
+| with an unlimited retry, a broken app would retry quietly for ever                                                            | with observability: Argo CD's metrics, a ServiceMonitor and two alerts, `ArgoCdAppNotSynced` and `ArgoCdAppUnhealthy` after 30 minutes                       |
+| the same late secret: a force-sync by hand fixed it at once                                                                   | `apply-all.sh` force-syncs every ExternalSecret right after the app root                                                                                     |
+| both GitOps projects wrote the same app-root support into their scripts (apply, destroy before the Gateway, validate)         | `apply-all.sh`, `teardown.sh` (step 2b) and `terraform-pr.yml` know an optional `terraform/app`; the template still builds without one                       |
+| a medium node takes 17 pods; a platform node already had 14 (DaemonSets, Argo CD, Prometheus, Loki, External Secrets)         | `karpenter_node_pool.excluded_instance_sizes` (optional, default as before): a project with many pods adds `medium`                                          |
+| the AI summary advised spot instances (the Karpenter nodes are spot already), and a Bedrock line was another user's           | the prompt lists what the platform already does and asks for advice only from the table; with `COST_SCOPE=region` the mail says the numbers are the region's |
+| the tagging API listed 40 deleted resources after the teardown                                                                | `scripts/leftovers.sh`: every kind of resource asked directly, read-only, filtered on the project's names and tags                                           |
+| Grafana's password: the lookup of the chart's Secret by label found nothing                                                   | `scripts/ui.sh grafana / argocd`: the password from its real source, then the port-forward                                                                   |
+| the load test took longest because of the token (5 minutes, and rotation: the browser used the refresh token first)           | `k8s/examples/loadtest`: a k6 Job, the token exchanged in `setup()`, the targets in a ConfigMap                                                              |
+| the deploy bot's pull request needs auto-merge, set by hand in each project                                                   | `github-setup.sh` sets squash merges, auto-merge and branch deletion                                                                                         |
+| a project's CI failed twice on schema downloads (raw.githubusercontent.com)                                                   | `.github/scripts/kubeconform-dir.sh`: the schemas cached between runs (`actions/cache`), a download failure tried again                                      |
+
+### Decisions
+
+| Decision                          | Chosen                                                                              | Rejected, and why                                                                                                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The sync retry                    | no count limit, plus an alert after 30 minutes                                      | 10 tries (the second project's choice): it nearly ran out; more tries: still a number someone will hit. The earlier worry, "quietly for ever", is the alert's job now   |
+| Where the Argo CD alerts live     | in Argo CD's own chart values (`controller.metrics.rules`), only with observability | a PrometheusRule in the gitops-apps chart: its CRD would not exist without observability, and the chart would fail                                                      |
+| More pods per node                | an optional list of excluded sizes, default unchanged                               | VPC CNI prefix delegation: more IPs per node, but every node's `maxPods` must be set to match, on the system node group and Karpenter's: a change for a live test first |
+| The app root in the scripts       | generic: apply after the platform, destroy before the Gateway, force-sync           | each project's own copy (two copies already); project-specific checks (an internal Gateway, GitOps on) stay in the project's `apply-all.sh`                             |
+| The leftover check                | a separate, read-only script                                                        | inside `teardown.sh`: a teardown that ends with 30 AWS calls is slower, and the check is useful on its own (before a build, the next morning)                           |
+| The ECR role with no repositories | stays (the second project's decision)                                               | deleting it: the scripts, the CI secrets and the outputs expect the ARN; it has no rights without repositories                                                          |
+
+**The platform itself held:** every root applied, the ApplicationSet deployed the app with the Sync hooks in order,
+the internal Gateway and CloudFront's VPC origin worked, Karpenter added nodes under load in about a minute and removed
+the new ones about 10 minutes after the HPA scaled down (one at a time, the PDB kept a pod), Argo CD picked up a merge
+in 3 minutes, and the teardown left nothing (21 minutes, every service asked afterwards).
+
+**Not tested live yet** (the AIOps platform's first build checks them): the Argo CD alerts (their values are in the
+chart's documented format, but only a live Prometheus shows them), the app-root steps in the template's own scripts
+(copied from the project, where they ran), the excluded sizes setting, the cost summary's new prompt, `ui.sh`,
+`leftovers.sh` (its checks ran in the project's live test as a one-off script), and the load test example.
+
+## Next: the AIOps platform
+
+The fourth repository comes from this template (upstream), and runs a test application with faults injected on
+purpose (Dishpatch: .NET, Vue, PostgreSQL, Valkey, SQS) to test an AIOps pipeline: alerts grouped and deduplicated,
+correlated with the topology and recent changes, ranked and summarized with the evidence cited. Its first build is
+also the live test of this pull request.
 ---
 
 ## Useful commands

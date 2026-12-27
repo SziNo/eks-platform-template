@@ -291,6 +291,27 @@ fi
   A project's own namespaces (`gitops.extra_denied_namespaces`, e.g. `external-secrets`) are added to it in the
   project, when its teardown destroys them with its own Terraform.
 
+## `ui.sh`: Grafana or Argo CD from your machine
+
+`./scripts/ui.sh grafana` or `./scripts/ui.sh argocd`: the user and the password from their real source (Grafana's is
+a Terraform output, Argo CD's a Secret it made), then `kubectl port-forward` until Ctrl+C. Nothing is published.
+
+## `leftovers.sh`: what is really left
+
+Read-only, after the teardown (or any time): every kind of resource asked directly (instances, volumes, load
+balancers, the VPC and NAT, RDS, CloudFront, Cognito, secrets, S3, ECR, Lambda, SNS, schedules, budgets, log groups,
+IAM), filtered on the project's names and the `Project`/`Owner` tags. Why not the tagging API alone: it forgets late,
+and right after a teardown it still lists deleted resources (40 in the third project's live test, none of them real).
+
+## The optional app root in `apply-all.sh` and `teardown.sh`
+
+A project's own AWS parts live in `terraform/app` (README, "Building a project"). Both scripts take part only when the
+root is configured: `apply-all.sh` applies it after the platform once `terraform/app/terraform.tfvars` exists, then
+force-syncs every ExternalSecret (a secret that got its value only now is read again at once, not after External
+Secrets' backoff) and offers `github-ci-secrets.sh` again; `teardown.sh` destroys it in step 2b, after Argo CD's
+applications and before the Gateway (its data sources must still find the cluster and the NLB). A project adds its
+own checks to `apply-all.sh` (the projects so far: an internal Gateway, GitOps on).
+
 ## `cost-guardian.sh`: its own life cycle
 
 ```bash

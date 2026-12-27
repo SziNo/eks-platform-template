@@ -352,6 +352,11 @@ else:
 
 ### 4. The AI summary
 
+What the model gets: the table, and what the platform already does (spot Karpenter nodes, a teardown after every
+test, the budget), so it does not advise those; it gives a saving idea only if the table shows a reason. With
+`cost_scope = "region"` the numbers are the whole region's: in a shared account other people's costs are in them (the
+third project's mail had a Bedrock line from someone else). The prompt says so, and the mail has a "Scope:" line.
+
 `ai_summary.tf` (the policy)
 
 ```hcl

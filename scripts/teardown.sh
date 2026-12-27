@@ -7,6 +7,10 @@
 #   2. Argo CD applications deleted     -> (if GitOps is on) Argo CD deletes what it deployed, and cannot recreate it
 #      project namespaces deleted       -> PVCs (EBS CSI deletes the volumes), LoadBalancer Services
 #                                          and routes (the LB controller deletes the load balancers)
+#  2b. terraform destroy app           -> (only if a project's terraform/app has a state) the project's AWS parts,
+#                                          while what they read still exists: the cluster, the Gateway's NLB, the
+#                                          VPC. After step 2 (with GitOps the app's namespace is Argo CD's, so its
+#                                          Applications go first), before step 4, which deletes the NLB
 #   3. Karpenter NodePools deleted      -> wait until Karpenter has terminated its EC2 instances (md 13.4)
 #   4. Gateways deleted                 -> Envoy removes its LoadBalancer Service, the LB controller deletes the
 #                                          NLB AND its security groups: wait until all of them are gone
@@ -18,7 +22,8 @@
 #   9. local: kubeconfig entry removed, backend_override.tf copied back (local mode again, backend.hcl stays)
 #  10. report: what still costs money (instances, volumes, NAT gateways, Elastic IPs, load balancers)
 #
-# ONE confirmation at the start (type the project name), then it runs on its own (~20-25 minutes).
+# ONE confirmation at the start (type the project name), then it runs on its own (~20-25 minutes; more with an app
+# root: an RDS instance or a CloudFront VPC origin is slow to delete).
 # Safe to run again after a failure: every step skips what is already gone.
 #
 # Usage:  ./scripts/teardown.sh
@@ -30,7 +35,8 @@ BOOTSTRAP="$TF_DIR/bootstrap"
 # still runs; step 6 waits until their volumes are gone.
 # argocd (phase 9): Terraform deletes it in step 5; its applications are deleted at the start of step 2.
 # The same list (+ argocd) is the AppProject's deny list: terraform/platform/modules/gitops/apps.tf
-KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring argocd"
+# external-secrets: installed by a project's app root (if any); its own destroy removes it in step 2b.
+KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring argocd external-secrets"
 TEARDOWN_OVERRIDE="$BOOTSTRAP/zz_teardown_override.tf" # *_override.tf: git-ignored
 
 require_tools terraform aws kubectl jq git
@@ -72,6 +78,13 @@ else
   warn "gh is not available: switch off CI later with ./scripts/github-ci-secrets.sh --disable"
 fi
 
+# The state bucket: every destroy below needs it (the app root's state too). Looked up once, here.
+bucket_exists=false
+if [ -f "$TF_DIR/infra/backend.hcl" ]; then
+  bucket=$(tfvar "$TF_DIR/infra/backend.hcl" bucket)
+  aws s3api head-bucket --bucket "$bucket" > /dev/null 2>&1 && bucket_exists=true
+fi
+
 cluster_exists=false
 aws eks describe-cluster --name "$cluster" --region "$region" > /dev/null 2>&1 && cluster_exists=true
 
@@ -108,6 +121,24 @@ if [ "$cluster_exists" = true ]; then
     kubectl -n default delete service "$svc" --timeout=5m
   done
 
+  # ---------- 2b. app: a project's own AWS parts, before anything they read is deleted ----------
+  # An app root usually READS the cluster, the Gateway's NLB and the VPC (data sources), and builds on them (the
+  # projects so far: RDS in the private subnets, a CloudFront VPC origin on the NLB, Pod Identity associations, the
+  # External Secrets operator). So it goes before the Gateways (step 4):
+  #   - its data sources must still find the cluster and the NLB, or its destroy cannot even plan;
+  #   - an RDS instance or a VPC origin's network interfaces would block the VPC delete (step 7).
+  app_has_state=false
+  if [ -f "$TF_DIR/app/backend.hcl" ] && [ "$bucket_exists" = true ]; then
+    tf app init -input=false -reconfigure -backend-config=backend.hcl > /dev/null
+    [ -n "$(tf app state list 2> /dev/null)" ] && app_has_state=true
+  fi
+  if [ "$app_has_state" = true ]; then
+    log "2b. terraform destroy: app (the project's own AWS parts)"
+    tf app destroy -input=false -auto-approve
+  else
+    log "2b. app: no state (or no app root), skipped"
+  fi
+
   # ---------- 3. Karpenter: its nodes are not in the state ----------
   if kubectl get nodepools > /dev/null 2>&1; then
     log "3. Karpenter: NodePools deleted, waiting for its EC2 instances to terminate"
@@ -132,6 +163,13 @@ if [ "$cluster_exists" = true ]; then
     log "4. Gateway API not installed, skipped"
   fi
 else
+  # Without the cluster the app root's data sources cannot plan a destroy; its RDS and VPC origin would then
+  # block the VPC delete. Stop here instead of failing 20 minutes later in step 7.
+  if [ -f "$TF_DIR/app/backend.hcl" ] && [ "$bucket_exists" = true ]; then
+    tf app init -input=false -reconfigure -backend-config=backend.hcl > /dev/null
+    [ -z "$(tf app state list 2> /dev/null)" ] \
+      || fail "terraform/app still has resources, but the cluster is gone: its data sources cannot plan a destroy (delete them by hand, then run this again)"
+  fi
   log "2-4. Cluster $cluster not found: in-cluster cleanup skipped"
 fi
 
@@ -148,12 +186,6 @@ for _ in $(seq 1 40); do # up to 10 minutes
 done
 
 # ---------- 5. platform ----------
-bucket_exists=false
-if [ -f "$TF_DIR/infra/backend.hcl" ]; then
-  bucket=$(tfvar "$TF_DIR/infra/backend.hcl" bucket)
-  aws s3api head-bucket --bucket "$bucket" > /dev/null 2>&1 && bucket_exists=true
-fi
-
 if [ "$cluster_exists" = true ] && [ "$bucket_exists" = true ]; then
   log "5. terraform destroy: platform"
   tf platform init -input=false -reconfigure -backend-config=backend.hcl > /dev/null
@@ -237,10 +269,11 @@ kubectl config delete-context "$cluster" > /dev/null 2>&1 || true
 kubectl config delete-cluster "$cluster_arn" > /dev/null 2>&1 || true
 kubectl config delete-user "$cluster_arn" > /dev/null 2>&1 || true
 info "kubeconfig entries of $cluster removed"
-for root in infra platform; do
+for root in infra platform app; do
+  [ -f "$TF_DIR/$root/backend_override.tf.example" ] || continue # app: only in a project repository
   cp "$TF_DIR/$root/backend_override.tf.example" "$TF_DIR/$root/backend_override.tf"
 done
-info "backend_override.tf copied back in infra and platform: local mode (plans only)."
+info "backend_override.tf copied back (infra, platform, app if it exists): local mode (plans only)."
 info "backend.hcl stays: the bucket name is deterministic, the next apply-all.sh creates the same bucket."
 info "Before a local plan: terraform init -reconfigure (in terraform/infra or terraform/platform)."
 
@@ -268,6 +301,14 @@ report "NAT gateways" "$(aws ec2 describe-nat-gateways --region "$region" --filt
 report "Elastic IPs" "$(aws ec2 describe-addresses --region "$region" --filters "Name=tag:Project,Values=$project" \
   --query 'Addresses[].AllocationId' --output text)"
 report "load balancers" "$(lbc_load_balancers)"
+# What the projects so far had in their app roots, by the names they used (<project>-..., <project>/...): empty
+# without an app root. A project with other parts adds its own lines here.
+report "RDS instances" "$(aws rds describe-db-instances --region "$region" \
+  --query "DBInstances[?starts_with(DBInstanceIdentifier, '$project-')].DBInstanceIdentifier" --output text)"
+report "CloudFront distributions" "$(aws cloudfront list-distributions \
+  --query "DistributionList.Items[?starts_with(Comment, '$project:')].Id" --output text)"
+report "Secrets Manager secrets" "$(aws secretsmanager list-secrets --region "$region" \
+  --filters "Key=name,Values=$project/" --query 'SecretList[].Name' --output text)"
 report "EKS cluster" "$(aws eks list-clusters --region "$region" --query "clusters[?@=='$cluster']" --output text)"
 [ "$leftovers" = 0 ] && info "nothing that costs money"
 
