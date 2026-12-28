@@ -1236,6 +1236,12 @@ Grafana dashboard from the app's JSON logs. Its own notes: `docs/project-notes.m
 | the project carried a byte-for-byte copy of this `docs/` folder                                                         | README, "Building a project": a project keeps `project-notes.md` and `project-questions.md`, and links the platform's docs instead of copying them; a template merge brings them back |
 | a learning account must cost nothing when idle                                                                          | README step 9: the cost guardian on before the build, off after the teardown                                                                                                          |
 
+**The bill** (Cost Explorer the next day, eu-west-1 and global, the day before as the baseline: 0): **1.33 USD** for a
+cluster that lived 2.2 hours. Without the one-off images it is 0.40 USD an hour, against the estimate's 0.41; the
+images through the NAT were 9.2 GB (0.44 USD, the top of the estimate's 4-9 GB: the load test's extra nodes pulled them
+too). Not in the estimate, as it says: 0.09 USD of traffic between the zones, mostly the load test. RDS 3 cents, Amazon
+Nova 0.00005 USD, CloudFront and Cognito 0 (free tiers).
+
 **The platform itself held:** every root applied without an error, the internal Gateway worked as designed (its
 NLB's DNS name has no `internal-` prefix: the scheme is read from the Service's annotation, never guessed from the
 name), Karpenter handled a real spot interruption by itself (the interruption queue, two new nodes), and the teardown
@@ -1319,7 +1325,7 @@ own notes: `docs/project-notes.md` in that repository (phase H has the 23 points
 | the same late secret: a force-sync by hand fixed it at once                                                                   | `apply-all.sh` force-syncs every ExternalSecret right after the app root                                                                                     |
 | both GitOps projects wrote the same app-root support into their scripts (apply, destroy before the Gateway, validate)         | `apply-all.sh`, `teardown.sh` (step 2b) and `terraform-pr.yml` know an optional `terraform/app`; the template still builds without one                       |
 | a medium node takes 17 pods; a platform node already had 14 (DaemonSets, Argo CD, Prometheus, Loki, External Secrets)         | `karpenter_node_pool.excluded_instance_sizes` (optional, default as before): a project with many pods adds `medium`                                          |
-| the AI summary advised spot instances (the Karpenter nodes are spot already), and a Bedrock line was another user's           | the prompt lists what the platform already does and asks for advice only from the table; with `COST_SCOPE=region` the mail says the numbers are the region's |
+| the AI summary advised spot instances (the Karpenter nodes are spot already), and its Bedrock line was not this project's     | the prompt lists what the platform already does and asks for advice only from the table; with `COST_SCOPE=region` the mail says the numbers are the region's |
 | the tagging API listed 40 deleted resources after the teardown                                                                | `scripts/leftovers.sh`: every kind of resource asked directly, read-only, filtered on the project's names and tags                                           |
 | Grafana's password: the lookup of the chart's Secret by label found nothing                                                   | `scripts/ui.sh grafana / argocd`: the password from its real source, then the port-forward                                                                   |
 | the load test took longest because of the token (5 minutes, and rotation: the browser used the refresh token first)           | `k8s/examples/loadtest`: a k6 Job, the token exchanged in `setup()`, the targets in a ConfigMap                                                              |

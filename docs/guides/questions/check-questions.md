@@ -1414,14 +1414,15 @@ the third project the tagging API listed 40 entries, and every service answered 
 
 </details>
 
-**16.4 (build)** The weekly cost summary advised spot instances and explained a Bedrock cost the project never had.
-What was wrong with the input, not the model?
+**16.4 (build)** The weekly cost summary advised spot instances and explained a 0.18 USD Bedrock cost that the
+project, using cents of Amazon Nova, never had. What was wrong with the input, not the model?
 
 <details><summary>Answer</summary>
 
 The model did not know what the platform already does (the Karpenter nodes are spot), so it gave general advice; and
-with `cost_scope = "region"` the numbers are the whole region's, other users of a shared account included. The prompt
-now lists what the platform does and asks for advice only from the table, and the mail says when the numbers are the
-region's.
+with `cost_scope = "region"` the numbers are the whole region's: Cost Explorer by day put the Bedrock cost on two days
+of the week before, before this project's test. Every project of the account (and other users of a shared one) is
+in those numbers. The prompt now lists what the platform does, asks for advice only from the table, and says that the
+numbers are the region's; the mail says it too.
 
 </details>

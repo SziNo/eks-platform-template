@@ -43,8 +43,8 @@ def scope_note():
     if COST_SCOPE == "tag":
         return ""
     return (
-        f"Scope: every cost of the account in {REGION} (COST_SCOPE=region), not only {PROJECT}: in a shared account "
-        "other people's resources are in these numbers too.\n"
+        f"Scope: every cost of the account in {REGION} (COST_SCOPE=region), not only {PROJECT}: the account's other "
+        "projects, and in a shared account other people's resources, are in these numbers too.\n"
     )
 
 
@@ -88,9 +88,9 @@ def table(costs):
 
 def summarize(cost_table, period):
     shared = (
-        "The numbers are the whole region of a possibly SHARED account, not only this platform: a service the "
-        "platform does not use (for example Bedrock beyond a few cents) can be someone else's; say so instead of "
-        "explaining it.\n"
+        "The numbers are the whole region of the account, not only this platform: the account's other projects (and "
+        "in a shared account other people) are in them. A service the platform does not use, or uses for cents only "
+        "(for example Bedrock), belongs to something else; say so instead of explaining it.\n"
         if COST_SCOPE == "region"
         else ""
     )
