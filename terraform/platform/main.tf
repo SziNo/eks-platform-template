@@ -38,6 +38,10 @@ module "observability" {
 
   settings = var.observability
 
+  # More kube-prometheus-stack values from this root: none in the template. A project, or a template built on this
+  # one, puts its own here (e.g. local.<name>_observability_values from its own .tf file in this root).
+  extra_values = []
+
   # The stack runs on Karpenter nodes and stores its data on gp3 volumes: both must exist first,
   # and on destroy the stack goes first (its volumes are deleted while the EBS CSI driver still runs)
   depends_on = [module.karpenter, kubernetes_storage_class_v1.gp3]

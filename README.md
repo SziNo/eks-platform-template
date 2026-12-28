@@ -18,6 +18,15 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 Each project keeps its own story in `docs/project-notes.md` (every step, decision and fix) and its check questions in
 `docs/project-questions.md`; the platform's learning material stays here.
 
+## Templates built on this template
+
+Not a project with an application: another template that keeps this platform and adds a layer of its own. Projects are
+made from it the same way, and it takes this template's changes through an `upstream` remote.
+
+| Template                                                                    | What it adds on the platform                                                                                                                                                                                                                                | Status      |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| [aiops-platform-template](https://github.com/SziNo/aiops-platform-template) | an AIOps layer: traces with no change in the app (Tempo, eBPF instrumentation), general alerts per service, and an analyzer that turns an alert into a diagnosis (rules first, then Amazon Nova held to the evidence), scored offline on recorded incidents | in progress |
+
 ## How it was built
 
 Step by step, together with Claude (Anthropic's AI assistant) in a chat, deliberately **not** with Claude Code: no

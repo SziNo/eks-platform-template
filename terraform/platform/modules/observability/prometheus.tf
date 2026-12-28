@@ -2,6 +2,7 @@
 # kube-prometheus-stack: the Prometheus operator, Prometheus, Alertmanager, Grafana, node-exporter,
 # kube-state-metrics. The chart also installs the operator's CRDs (Prometheus, ServiceMonitor, ...).
 # Static values: values/kube-prometheus-stack.yaml (testable with helm template, without a cluster).
+# The caller can add values (var.extra_values): a project or a template built on this one, without editing this file.
 # ==========================================================================================
 
 resource "helm_release" "kube_prometheus_stack" {
@@ -11,7 +12,8 @@ resource "helm_release" "kube_prometheus_stack" {
   version    = var.settings.kube_prometheus_stack_chart_version
   namespace  = kubernetes_namespace_v1.this.metadata[0].name
 
-  values = [file("${path.module}/values/kube-prometheus-stack.yaml")]
+  # The module's values first, then the caller's (a later value wins; a list is replaced, not merged)
+  values = concat([file("${path.module}/values/kube-prometheus-stack.yaml")], var.extra_values)
 
   set = [
     { name = "prometheus.prometheusSpec.retention", value = "${var.settings.retention_days}d" },

@@ -1359,6 +1359,16 @@ The fourth repository comes from this template (upstream), and runs a test appli
 purpose (Dishpatch: .NET, Vue, PostgreSQL, Valkey, SQS) to test an AIOps pipeline: alerts grouped and deduplicated,
 correlated with the topology and recent changes, ranked and summarized with the evidence cited. Its first build is
 also the live test of this pull request.
+
+**Update (2026-12-28):** the plan changed. [aiops-platform-template](https://github.com/SziNo/aiops-platform-template)
+is a template built on this one, not a project: an AIOps layer for any application, with its own generic formats and
+scorer. A project with a real application comes later, made from it. The README lists it in its own section,
+"Templates built on this template", apart from the projects.
+
+**The hook it needed here:** `extra_values` on the observability module, more kube-prometheus-stack values from the
+root, applied after the module's own. The AIOps layer turns on Prometheus' remote-write receiver with it (Tempo writes
+the metrics it makes from traces), and later an Alertmanager route. Without the hook it would have to edit the module
+itself, and every later change of the module here would conflict when it merges this template.
 ---
 
 ## Useful commands

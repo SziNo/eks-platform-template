@@ -9,3 +9,8 @@ variable "settings" {
     loki_volume_gi                      = number
   })
 }
+
+variable "extra_values" {
+  description = "More kube-prometheus-stack values (YAML documents), applied after the module's own: a later value wins. For a project or a template built on this one (e.g. Prometheus' remote-write receiver, an Alertmanager route); [] for none."
+  type        = list(string)
+}
