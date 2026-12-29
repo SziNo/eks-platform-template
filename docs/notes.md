@@ -1504,3 +1504,24 @@ actionlint ; GH_TOKEN=$(gh auth token) pipx run zizmor .github/workflows
 script -a ~/live-run-$(date +%F).log             # log a session: type it ALONE, then the next command
 python3 -m venv ~/.venvs/aws && ~/.venvs/aws/bin/pip install boto3
 ```
+
+## Four fixes from the AIOps template's live test (2026-12-29)
+
+The [AIOps template](https://github.com/SziNo/aiops-platform-template), built on this one, had its first live test.
+Most of what it found was its own; four things were this template's, so they are fixed here first and reach it with
+the next upstream merge.
+
+| What happened there                                                                                                  | The fix here                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| A Deployment created one second after its Pod Identity association got no AWS credentials (until a restart)          | `pod-identity-role` waits 20 seconds after a new association (`terraform_data` + `sleep`); every caller already waits for the whole module |
+| A values file the external chart's templates could not take (Tempo, `jaeger: null`) failed in the middle of an apply | `external-charts` CI job: each external chart rendered at its pinned version with our values file (the file's first line names the chart)  |
+| The teardown's wait for the load balancers printed `LoadBalancerNotFound` (one was deleted between two calls)        | `teardown.sh` reads the tags one load balancer at a time: a deleted one is simply gone                                                     |
+| `leftovers.sh` listed the upstream template's GitHub variables, not the project's (a checkout with two remotes)      | every `gh` call names the repository (`gh_repo` in `scripts/lib/common.sh`)                                                                |
+
+**Why only now:** the template's own projects had one remote each, and their Deployments came seconds later than
+the association (a Helm release's own steps), so neither race showed. The external charts were always rendered by
+Terraform alone. The AIOps template changed both: an upstream remote, and a Terraform-made Deployment right after its
+role.
+
+**Not required yet:** `external-charts` reads the charts' repositories over the network; it becomes a required check
+once it has proved quiet.

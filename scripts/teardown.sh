@@ -56,9 +56,14 @@ lbc_load_balancers() {
   arns=$(aws elbv2 describe-load-balancers --region "$region" \
     --query 'LoadBalancers[?starts_with(LoadBalancerName, `k8s-`)].LoadBalancerArn' --output text)
   [ -n "$arns" ] || return 0
-  # shellcheck disable=SC2086 # one argument per ARN
-  aws elbv2 describe-tags --region "$region" --resource-arns $arns \
-    --query "TagDescriptions[?Tags[?Key=='elbv2.k8s.aws/cluster' && Value=='$cluster']].ResourceArn" --output text
+  # One ARN at a time: a load balancer deleted between the two calls (exactly what the wait loop waits for) makes
+  # describe-tags fail with LoadBalancerNotFound; one at a time, that one is simply gone, the others still checked.
+  local arn
+  for arn in $arns; do
+    aws elbv2 describe-tags --region "$region" --resource-arns "$arn" \
+      --query "TagDescriptions[?Tags[?Key=='elbv2.k8s.aws/cluster' && Value=='$cluster']].ResourceArn" \
+      --output text 2> /dev/null || true
+  done
 }
 lbc_security_groups() {
   aws ec2 describe-security-groups --region "$region" --filters "Name=tag:elbv2.k8s.aws/cluster,Values=$cluster" \

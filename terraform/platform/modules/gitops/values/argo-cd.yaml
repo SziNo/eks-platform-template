@@ -1,3 +1,4 @@
+# chart: https://argoproj.github.io/argo-helm argo-cd argo_cd_chart_version   (CI renders it with this file: .github/scripts/render-external-charts.sh)
 # Argo CD (chart argo/argo-cd): only what differs from the chart defaults.
 # Check after a chart update: helm template t argo/argo-cd --version <v> -f argo-cd.yaml
 

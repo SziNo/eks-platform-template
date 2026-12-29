@@ -1,3 +1,4 @@
+# chart: https://grafana.github.io/helm-charts alloy alloy_chart_version   (CI renders it with this file: .github/scripts/render-external-charts.sh)
 # Alloy, the log collector. Its configuration is in config/pod-logs.alloy (alloy.tf passes it).
 # Check a key against the chart: helm show values grafana/alloy --version <v> | grep -n <key>
 

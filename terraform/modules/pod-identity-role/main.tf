@@ -64,3 +64,18 @@ resource "aws_eks_pod_identity_association" "this" {
   service_account = var.association.service_account
   role_arn        = aws_iam_role.this.arn
 }
+
+# A new association takes a few seconds to reach EKS's pod admission. A pod created before that gets no
+# AWS_CONTAINER_CREDENTIALS_* variables, falls back to the node's metadata service and has NO AWS access, until it is
+# restarted (the AIOps template's live test: its Deployment was created one second after the association).
+# Callers wait for the whole module (depends_on = [module.<role>]), so they wait for this too. terraform_data and a
+# local sleep, not the time provider: no new provider in every root's lock file.
+resource "terraform_data" "association_ready" {
+  count = var.association == null ? 0 : 1
+
+  triggers_replace = aws_eks_pod_identity_association.this[0].id
+
+  provisioner "local-exec" {
+    command = "sleep 20"
+  }
+}

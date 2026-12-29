@@ -95,8 +95,13 @@ INFRA_TFVARS_FILE="$TF_DIR/infra/terraform.tfvars"
 
 tfvars_hash() { sha256sum "$INFRA_TFVARS_FILE" | cut -d ' ' -f 1; }
 
+# gh_repo: owner/name of this checkout's repository. Every gh call names it (--repo): without it, in a repository
+# with two remotes (a project and its upstream template), gh may answer about the other one (the AIOps template's
+# live test: leftovers.sh listed the upstream template's variables).
+gh_repo() { gh repo view --json nameWithOwner --jq .nameWithOwner; }
+
 # gh_variable <name>: a repository variable's value, empty if it is not set
-gh_variable() { gh variable list --json name,value --jq ".[] | select(.name == \"$1\") | .value"; }
+gh_variable() { gh variable list --repo "$(gh_repo)" --json name,value --jq ".[] | select(.name == \"$1\") | .value"; }
 
 # check_ci_tfvars_copy: if CI is connected, warn when its copy of the tfvars is older than the local file.
 # Only a warning: updating the copy stays a deliberate step (./scripts/github-ci-secrets.sh).

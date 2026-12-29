@@ -131,9 +131,12 @@ aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn'
   tr '\t' '\n' | sed 's/^/    /'
 
 if command -v gh > /dev/null && gh auth status > /dev/null 2>&1; then
-  section "GitHub: the CI's AWS access (CI_AWS_ENABLED should be false, no AWS role secrets)"
-  gh variable list 2> /dev/null | sed 's/^/    /' || true
-  gh secret list 2> /dev/null | sed 's/^/    /' || true
+  repo=$(gh_repo 2> /dev/null || true)
+  section "GitHub ${repo:-?}: the CI's AWS access (CI_AWS_ENABLED should be false, no AWS role secrets)"
+  if [ -n "$repo" ]; then
+    gh variable list --repo "$repo" 2> /dev/null | sed 's/^/    /' || true
+    gh secret list --repo "$repo" 2> /dev/null | sed 's/^/    /' || true
+  fi
 fi
 
 echo

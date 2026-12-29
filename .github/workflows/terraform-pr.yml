@@ -58,6 +58,29 @@ jobs:
   # ---------- Our own Helm charts (Karpenter NodePool, Gateway, Argo CD objects): rendered without a cluster ----------
   # The Kubernetes YAML the template ships: our Helm charts, and the examples under k8s/examples/.
   # One job (and one required check) for both: a new job would need a change in the ruleset of every repo.
+  # ---------- The external charts with our values (kube-prometheus-stack, Loki, Alloy, Argo CD ...) ----------
+  # Rendered at the pinned versions: a values key a chart cannot take fails here, not in the middle of an apply.
+  # Not (yet) a required check: it reads the charts' repositories over the network, and a repository's bad day
+  # should not block a pull request. Make it required once it has proved quiet.
+  external-charts:
+    name: external-charts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: helm template (each external chart with our values file)
+        run: .github/scripts/render-external-charts.sh
+
   helm-charts:
     name: helm-charts
     runs-on: ubuntu-24.04

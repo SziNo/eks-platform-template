@@ -1,3 +1,4 @@
+# chart: https://grafana.github.io/helm-charts loki loki_chart_version   (CI renders it with this file: .github/scripts/render-external-charts.sh)
 # Loki in its smallest form: ONE pod (SingleBinary) that stores the logs on its own gp3 volume.
 # Enough for a test environment; the logs are gone with the teardown anyway.
 # The retention and the volume size come from Terraform (loki.tf: set).
