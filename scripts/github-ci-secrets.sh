@@ -23,7 +23,7 @@ ENV_SECRETS=(AWS_ROLE_APPLY_ARN STATE_BUCKET INFRA_TFVARS)
 
 require_tools gh jq git terraform
 require_gh
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+REPO=$(gh_repo)
 echo "Repository: $REPO"
 
 # ---------- --disable ----------

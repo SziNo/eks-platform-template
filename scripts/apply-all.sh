@@ -66,7 +66,7 @@ info "public IP $my_ip/32 is allowed"
 oidc_prefix=$(tfvar "$INFRA/terraform.tfvars" github_oidc_subject_prefix)
 [ -n "$oidc_prefix" ] || fail "github_oidc_subject_prefix is missing from terraform/infra/terraform.tfvars"
 if command -v gh > /dev/null && gh auth status > /dev/null 2>&1; then
-  repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+  repo=$(gh_repo)
   oidc_sub=$(gh api "repos/$repo/actions/oidc/customization/sub")
   if [ "$(jq -r .use_default <<< "$oidc_sub")" != "true" ]; then
     warn "$repo uses a custom OIDC sub template: check github_oidc_subject_prefix by hand"

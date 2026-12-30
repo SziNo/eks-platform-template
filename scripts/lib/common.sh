@@ -95,10 +95,38 @@ INFRA_TFVARS_FILE="$TF_DIR/infra/terraform.tfvars"
 
 tfvars_hash() { sha256sum "$INFRA_TFVARS_FILE" | cut -d ' ' -f 1; }
 
-# gh_repo: owner/name of this checkout's repository. Every gh call names it (--repo): without it, in a repository
-# with two remotes (a project and its upstream template), gh may answer about the other one (the AIOps template's
-# live test: leftovers.sh listed the upstream template's variables).
-gh_repo() { gh repo view --json nameWithOwner --jq .nameWithOwner; }
+# gh_repo: owner/name of this checkout's repository, read from the `origin` remote (your copy: the README clones it
+# as origin, a template you take changes from is a second remote). Not `gh repo view`: with two remotes, gh picks
+# one by its own rules (a remote named upstream first) or refuses ("multiple remotes detected"), and
+# `gh repo set-default` helps only the folder it was run in (the AIOps template's and Dishpatch's live tests: a
+# variable written into the upstream template). GH_REPO, if you set it, wins.
+gh_repo() {
+  if [ -n "${GH_REPO:-}" ]; then
+    printf '%s\n' "$GH_REPO"
+    return 0
+  fi
+  local url
+  url=$(git -C "$REPO_ROOT" remote get-url origin 2> /dev/null) || fail "this checkout has no origin remote (or set GH_REPO=owner/name)"
+  url=${url%/}
+  url=${url%.git}
+  case $url in
+    git@github.com:*) url=${url#git@github.com:} ;;
+    ssh://git@github.com/*) url=${url#ssh://git@github.com/} ;;
+    https://github.com/*) url=${url#https://github.com/} ;;
+    https://*@github.com/*) url=${url#https://*@github.com/} ;;
+    *) fail "origin is not a GitHub repository: $url (or set GH_REPO=owner/name)" ;;
+  esac
+  [[ "$url" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "cannot read owner/name from origin: $url (or set GH_REPO=owner/name)"
+  printf '%s\n' "$url"
+}
+
+# Every gh command in the scripts goes to this repository, even one without --repo: gh reads GH_REPO itself. Only
+# when origin can be read: a script that never calls gh must not stop because of it.
+if [ -z "${GH_REPO:-}" ] && GH_REPO=$(gh_repo 2> /dev/null); then
+  export GH_REPO
+else
+  [ -n "${GH_REPO:-}" ] || unset GH_REPO
+fi
 
 # gh_variable <name>: a repository variable's value, empty if it is not set
 gh_variable() { gh variable list --repo "$(gh_repo)" --json name,value --jq ".[] | select(.name == \"$1\") | .value"; }

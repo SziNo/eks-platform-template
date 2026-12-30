@@ -1525,3 +1525,25 @@ role.
 
 **Not required yet:** `external-charts` reads the charts' repositories over the network; it becomes a required check
 once it has proved quiet.
+
+## A fix from Dishpatch's live session (2026-12-30)
+
+[dishpatch-cloud-native](https://github.com/SziNo/dishpatch-cloud-native) (on the AIOps template, which is on this
+one) has two remotes: `origin`, the project, and `upstream`, the AIOps template. Setting up its deploy bot by hand,
+`gh variable set` without `--repo` wrote the variable into the **upstream template**; the next morning `gh variable
+list` still answered "multiple remotes detected", although `gh repo set-default` had been run the evening before.
+
+The scripts were half-protected: every call passed `--repo "$(gh_repo)"`, but `gh_repo` itself asked `gh repo view`,
+the same guess (gh prefers a remote named `upstream`, or refuses), and three scripts called `gh repo view` directly.
+`gh repo set-default` fixes one folder on one machine: someone who forks the project has the same two remotes and
+none of that setting.
+
+| Before                                                                                    | Now                                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gh_repo` = `gh repo view` (gh's guess between the remotes)                               | `gh_repo` reads `origin`'s URL (https, ssh, `git@`, with or without `.git`); `GH_REPO`, if set, wins                                                                                      |
+| `apply-all.sh`, `github-setup.sh`, `github-ci-secrets.sh` asked `gh repo view` themselves | they use `gh_repo`                                                                                                                                                                        |
+| a `gh` call without `--repo` in a script went where gh guessed                            | `common.sh` exports `GH_REPO` from `origin`, so every `gh` call in a script goes to the project (if origin is not GitHub, nothing is exported, and only a script that needs GitHub stops) |
+| the README's hand commands did not mention it                                             | the README says when to add `--repo` or `export GH_REPO`                                                                                                                                  |
+
+**Why `origin`:** the README clones your copy as `origin`; a template you take changes from is always a second remote
+(`upstream` in the projects, `template` in this README). Tested with a checkout that has both, and with every URL form.

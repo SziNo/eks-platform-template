@@ -424,6 +424,11 @@ gh run view <run-id> --log-failed
 gh secret list; gh variable list
 ```
 
+With a second remote (a project that takes this template's changes through `upstream`), `gh` cannot tell which
+repository you mean: add `--repo <owner>/<repo>` to the commands that do not take it from the branch (`secret`,
+`variable`, `workflow`, `run`), or `export GH_REPO=<owner>/<repo>` once in the terminal. The scripts do this by
+themselves, from the `origin` remote.
+
 More in [docs/notes.md](docs/notes.md) (phase 6, "Useful commands").
 
 ## Building a project on this template
