@@ -69,22 +69,53 @@ cost_guardian_installed() {
   jq -e '(.resources // []) | length > 0' "$TF_DIR/account/terraform.tfstate" > /dev/null 2>&1
 }
 
-# tf_apply <root>: plan to a file, show it, ask, then apply EXACTLY that plan (no auto-approve)
+# A failed apply whose output shows that a server outside our code did not answer (a chart, a provider or an image
+# download; an AWS endpoint): worth a second try, the code is not wrong. Not "context deadline exceeded": Helm says
+# that when ITS OWN wait for the pods runs out, which is a real problem in the cluster.
+TRANSIENT_ERRORS='(50[234] (Service Unavailable|Bad Gateway|Gateway Time-?out)|i/o timeout|TLS handshake timeout|connection reset by peer|connection refused|no such host|Client\.Timeout exceeded|Error locating chart|failed to fetch|unexpected EOF|RequestLimitExceeded|Throttling|ThrottlingException)'
+
+# tf_apply <root>: plan to a file, show it, ask, then apply EXACTLY that plan (no auto-approve). When the apply fails
+# because of an outside server (TRANSIENT_ERRORS), it offers to try again: a new plan (the old one is stale after a
+# partial apply), shown and asked like the first. Everything the failed apply made stays; Terraform does not make it
+# twice (the Dishpatch live session, 2026-12-30: GitHub's download servers answered 503 for a few minutes).
 tf_apply() {
-  local root=$1 code
-  log "terraform plan: $root"
-  set +e
-  tf "$root" plan -input=false -detailed-exitcode -out=tfplan
-  code=$?
-  set -e
-  case $code in
-    0) info "$root: no changes"; rm -f "$TF_DIR/$root/tfplan"; return 0 ;;
-    2) ;; # there are changes
-    *) fail "terraform plan failed in $root" ;;
-  esac
-  confirm "Apply this plan to $root?" || fail "stopped by you: nothing was applied in $root"
-  tf "$root" apply -input=false tfplan
-  rm -f "$TF_DIR/$root/tfplan"
+  local root=$1 code log
+  while true; do
+    log "terraform plan: $root"
+    set +e
+    tf "$root" plan -input=false -detailed-exitcode -out=tfplan
+    code=$?
+    set -e
+    case $code in
+      0) info "$root: no changes"; rm -f "$TF_DIR/$root/tfplan"; return 0 ;;
+      2) ;; # there are changes
+      *) fail "terraform plan failed in $root" ;;
+    esac
+    confirm "Apply this plan to $root?" || fail "stopped by you: nothing was applied in $root"
+
+    log=$(mktemp)
+    set +e
+    tf "$root" apply -input=false tfplan 2>&1 | tee "$log"
+    code=${PIPESTATUS[0]}
+    set -e
+    rm -f "$TF_DIR/$root/tfplan"
+    if [ "$code" -eq 0 ]; then
+      rm -f "$log"
+      return 0
+    fi
+
+    if grep -qE "$TRANSIENT_ERRORS" "$log"; then
+      rm -f "$log"
+      warn "the apply of $root failed because a server outside this code did not answer (see above): not a code error."
+      warn "Check that nothing was left half-made first: a Helm release with a failed status that is not in the"
+      warn "state blocks the next try (helm list -A -a; terraform -chdir=terraform/$root state list | grep helm_release)."
+      confirm "Wait a minute, then plan $root again and ask before applying?" || fail "stopped by you after a failed apply of $root"
+      sleep 60
+      continue
+    fi
+    rm -f "$log"
+    fail "terraform apply failed in $root"
+  done
 }
 
 # ---------- The CI copy of the infra tfvars ----------

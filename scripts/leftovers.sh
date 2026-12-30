@@ -89,6 +89,20 @@ section "CloudFront distributions and VPC origins (global)"
 show aws cloudfront list-distributions \
   --query "DistributionList.Items[?starts_with(Comment, '$project')].[Id,Status,Comment]" --output text
 show aws cloudfront list-vpc-origins --query "VpcOriginList.Items[?starts_with(Name, '$project')].[Id,Name,Status]" --output text
+# Free, but left behind they block the next build's names: an app's functions, header policies, origin access controls
+show aws cloudfront list-functions --query "FunctionList.Items[?starts_with(Name, '$project')].Name" --output text
+show aws cloudfront list-response-headers-policies --type custom \
+  --query "ResponseHeadersPolicyList.Items[?starts_with(ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name, '$project')].ResponseHeadersPolicy.ResponseHeadersPolicyConfig.Name" --output text
+show aws cloudfront list-origin-access-controls \
+  --query "OriginAccessControlList.Items[?starts_with(Name, '$project')].[Id,Name]" --output text
+
+section "ElastiCache: replication groups, serverless caches, snapshots (an app root's cache)"
+show aws elasticache describe-replication-groups --region "$region" \
+  --query "ReplicationGroups[?starts_with(ReplicationGroupId, '$project')].[ReplicationGroupId,Status]" --output text
+show aws elasticache describe-serverless-caches --region "$region" \
+  --query "ServerlessCaches[?starts_with(ServerlessCacheName, '$project')].[ServerlessCacheName,Status]" --output text
+show aws elasticache describe-snapshots --region "$region" \
+  --query "Snapshots[?starts_with(SnapshotName, '$project')].SnapshotName" --output text
 
 section "Cognito user pools"
 show aws cognito-idp list-user-pools --region "$region" --max-results 60 \
@@ -111,7 +125,7 @@ show aws sns list-topics --region "$region" --query "Topics[?contains(TopicArn, 
 show aws scheduler list-schedules --region "$region" --query "Schedules[?starts_with(Name, '$project')].Name" --output text
 show aws events list-rules --region "$region" --query "Rules[?starts_with(Name, '$project')].Name" --output text
 
-section "SQS (Karpenter's interruption queue)"
+section "SQS (Karpenter's interruption queue, an app's queues and dead-letter queues)"
 show aws sqs list-queues --region "$region" --queue-name-prefix "$project" --query 'QueueUrls' --output text
 
 section "Budgets (the cost guardian's)"

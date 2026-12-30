@@ -47,6 +47,71 @@ flowchart LR
 | `Gateway`      | platform        | the entry point: listener, which namespaces may attach                |
 | `HTTPRoute`    | the application | which host / path goes to which Service                               |
 
+## How traffic gets in
+
+Three questions are easy to mix up: what decides **where** a request goes inside the cluster, **how** the cluster is
+reached at all, and **who** takes the traffic from the internet. They are three separate layers.
+
+### Gateway API and Ingress
+
+The Gateway API is the successor of the older **Ingress** API. Both have two halves: the **API** (Kubernetes objects
+that describe what you want) and a **controller** (a program that does it).
+
+| Ingress world                                   | Here (Gateway API)                                                    |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| an `Ingress` object: host and path to a Service | an `HTTPRoute`: the same, owned by the application                    |
+| the ingress controller's own Service            | the `Gateway` object: the shared entry point, owned by the platform   |
+| a controller, e.g. ingress-nginx                | Envoy Gateway (the controller) and the Envoy proxy pods (the traffic) |
+| timeouts, rewrites, WebSockets in annotations   | fields of the specification, the same on every implementation         |
+
+Why the Gateway API: the **roles are split** (the platform owns the Gateway and its load balancer, an application only
+its routes, and only from a namespace with `gateway-access=true`); the settings are **standard** instead of
+controller-specific annotations; and it is **where Kubernetes is going**: the Ingress API is frozen, and ingress-nginx,
+the most used controller, is no longer maintained.
+
+### The NLB's two schemes
+
+Envoy Gateway asks for a `Service` of type `LoadBalancer`; the LB Controller (guide 06) makes it an NLB. Whether that
+NLB is reachable from the internet is one setting, `gateway.scheme` in `terraform/platform/terraform.tfvars`, which
+becomes an annotation on the Service. It has nothing to do with the routing above: the HTTPRoutes work the same either
+way.
+
+| `gateway.scheme`            | The NLB                                 | Who calls it                                      | Used by                       |
+| --------------------------- | --------------------------------------- | ------------------------------------------------- | ----------------------------- |
+| `internet-facing` (default) | public addresses, in the public subnets | the users, directly                               | feedback-insights, timeledger |
+| `internal`                  | private addresses only                  | something inside the VPC: CloudFront's VPC origin | helpdesk, dishpatch           |
+
+With `internal`, nothing outside the VPC reaches the NLB: `smoke-test.sh` calls it from a pod for this reason.
+
+### CloudFront and its VPC origin: the public door
+
+With an internal NLB, the internet-facing part is **CloudFront**. It runs on AWS's edge, outside the VPC, ends HTTPS,
+adds the security headers, and sends each request where it belongs: the static frontend to S3 (through an origin
+access control, the bucket stays private), the API to a **VPC origin**. A VPC origin is CloudFront's own network
+interfaces (ENIs) in the VPC's private subnets: through them, CloudFront reaches the internal NLB on its private
+address.
+
+```mermaid
+flowchart LR
+    U((browser)) -->|"HTTPS, the app's domain"| CF["CloudFront<br/>(AWS edge, outside the VPC)"]
+    CF -->|"/assets, index.html"| S3["S3 bucket<br/>(private, origin access control)"]
+    subgraph VPC["the VPC"]
+        ENI["VPC origin<br/>CloudFront's ENIs<br/>in the private subnets"] --> NLB["internal NLB"]
+        NLB --> ENVOY["Envoy proxy pods"] -->|HTTPRoute| POD["app pods"]
+    end
+    CF -->|"/api/*"| ENI
+```
+
+| Compared with a public load balancer | Why it matters                                                                                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| it cannot be bypassed                | every request passes CloudFront: its headers, its cache, a WAF if one is added                                                                          |
+| no public address on the cluster     | no public IPv4 to pay for, a smaller attack surface                                                                                                     |
+| one domain for the page and the API  | the Content-Security-Policy can say `'self'`, and there is no CORS to configure                                                                         |
+| the price                            | a VPC origin takes about 10 minutes to make and to delete; while its ENIs exist, the VPC cannot be deleted, so `teardown.sh` removes the app root first |
+
+The VPC still has its **internet gateway**, but not for this traffic: it serves the NAT gateway, the way out (images,
+Cognito, Bedrock). Requests to the app come in through the VPC origin, not through the internet gateway.
+
 ## The code
 
 ### Envoy Gateway and our objects

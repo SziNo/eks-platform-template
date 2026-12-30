@@ -1577,3 +1577,31 @@ the test never did; the helpdesk project, the first with an internal Gateway, ra
 | test 1 always called the NLB with `curl` from the laptop | `http_code`: an internal NLB is called from a short-lived busybox pod in the test namespace (`wget`), an internet-facing one from the laptop as before |
 | no timeout: a silent address held each try for minutes   | 10 seconds a try (`wget -T 10`, `curl --max-time 10`)                                                                                                  |
 | the log line did not say which way the test went         | it names the scheme and, for an internal NLB, "called from a pod"                                                                                      |
+
+## A second try after an outside server failed (Dishpatch's live session, 2026-12-30)
+
+The platform apply stopped once because GitHub's download servers answered 503 for a few minutes (the Beyla chart:
+`Error locating chart ... failed to fetch ... 503 Service Unavailable`). Nothing was wrong with the code, and running
+`apply-all.sh` again was the fix; but the script had only said "terraform apply failed".
+
+`tf_apply` (`scripts/lib/common.sh`) now keeps the apply's output, and when it shows that a server outside this code
+did not answer (5xx from a download, a timeout, a lookup or TLS failure, AWS throttling: `TRANSIENT_ERRORS`), it says so,
+reminds to look for a half-made Helm release, and asks whether to try again. Yes waits a minute and starts over with a
+new plan, shown and asked like the first: the old plan is stale after a partial apply, and what was made is not made
+twice. Any other failure stops as before. Helm's own "context deadline exceeded" is not in the list: it means the pods
+did not get ready, a real problem.
+
+Tested with a stand-in `terraform`: a 503 on the first apply, then success (two applies, one wait); a webhook error
+(no second try).
+
+## leftovers.sh: the app roots' cache and CloudFront's small pieces (Dishpatch, 2026-12-30)
+
+Dishpatch's checklist said to look at SQS, ElastiCache and Cognito in the console, because `leftovers.sh` did not.
+Read again: SQS (any queue with the project's prefix) and Cognito were already there; ElastiCache was missing, and so
+were three free CloudFront objects an app root makes next to its distribution. They cost nothing, but one left behind
+blocks the next build, which wants the same name.
+
+| New section or line                                   | What it lists                                                    |
+| ----------------------------------------------------- | ---------------------------------------------------------------- |
+| ElastiCache                                           | replication groups, serverless caches, snapshots with the prefix |
+| CloudFront functions, response headers policies, OACs | the ones whose name starts with the project's                    |
