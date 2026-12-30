@@ -29,6 +29,12 @@ module "karpenter" {
   chart_version             = var.karpenter_chart_version
   node_pool                 = var.karpenter_node_pool
   resource_tags             = local.resource_tags
+
+  # The LB Controller registers a webhook for every new Service before its own pods run; a chart that creates a
+  # Service in that window is refused ("no endpoints available for service aws-load-balancer-webhook-service").
+  # Karpenter's chart has a Service: it waits for the controller (the Dishpatch live session, 2026-12-30: the two
+  # releases ran side by side and Karpenter's came 5 seconds early).
+  depends_on = [module.lb_controller]
 }
 
 # Observability (phase 8): the whole module exists or not, like Karpenter. References: module.observability[0].<output>
@@ -44,7 +50,7 @@ module "observability" {
 
   # The stack runs on Karpenter nodes and stores its data on gp3 volumes: both must exist first,
   # and on destroy the stack goes first (its volumes are deleted while the EBS CSI driver still runs)
-  depends_on = [module.karpenter, kubernetes_storage_class_v1.gp3]
+  depends_on = [module.lb_controller, module.karpenter, kubernetes_storage_class_v1.gp3] # lb_controller: its Service webhook (above)
 }
 
 module "gitops" {
@@ -55,7 +61,7 @@ module "gitops" {
   monitoring = var.enable_observability
 
   # Argo CD runs on Karpenter nodes; with observability, its ServiceMonitor and alerts need the stack's CRDs first
-  depends_on = [module.karpenter, module.observability]
+  depends_on = [module.lb_controller, module.karpenter, module.observability] # lb_controller: its Service webhook
 }
 
 # Also in this root: gateway.tf (Envoy Gateway and the public Gateway), storage.tf (the default gp3 StorageClass)

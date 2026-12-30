@@ -1547,3 +1547,20 @@ none of that setting.
 
 **Why `origin`:** the README clones your copy as `origin`; a template you take changes from is always a second remote
 (`upstream` in the projects, `template` in this README). Tested with a checkout that has both, and with every URL form.
+
+## A race from Dishpatch's live session (2026-12-30)
+
+The platform apply failed on Karpenter's Helm release: `failed calling webhook "mservice.elbv2.k8s.aws" ... no
+endpoints available for service "aws-load-balancer-webhook-service"`. The AWS Load Balancer Controller registers a
+mutating webhook for every new Service as soon as its chart is installed, before its pods are ready; until then, any
+Service is refused. Karpenter's chart creates a Service, and nothing ordered it after the controller: the two releases
+ran side by side. In every earlier build the controller won by a few seconds; this time Karpenter started 5 seconds
+before the controller finished.
+
+| Before                                                            | Now                                                                                   |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Karpenter installed in parallel with the LB Controller            | `module.karpenter` has `depends_on = [module.lb_controller]`                          |
+| observability and GitOps after Karpenter only (with it off: none) | both name `module.lb_controller` too, so they wait for the webhook with Karpenter off |
+
+The Envoy Gateway release already had this `depends_on` (for the NLB, `gateway.tf`). The cost: Karpenter starts about
+half a minute later in a fresh build.
