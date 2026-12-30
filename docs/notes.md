@@ -1564,3 +1564,16 @@ before the controller finished.
 
 The Envoy Gateway release already had this `depends_on` (for the NLB, `gateway.tf`). The cost: Karpenter starts about
 half a minute later in a fresh build.
+
+## The smoke test and an internal Gateway (Dishpatch's live session, 2026-12-30)
+
+`smoke-test.sh` hung in test 1 for many minutes. With `gateway.scheme = "internal"` the NLB has private addresses
+only, but the test called it with `curl` from the laptop, with no timeout: every one of the 30 tries waited for the
+connection until the operating system gave up. `apply-all.sh` already said "the smoke test calls it from a pod", but
+the test never did; the helpdesk project, the first with an internal Gateway, ran its own checks instead.
+
+| Before                                                   | Now                                                                                                                                                    |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| test 1 always called the NLB with `curl` from the laptop | `http_code`: an internal NLB is called from a short-lived busybox pod in the test namespace (`wget`), an internet-facing one from the laptop as before |
+| no timeout: a silent address held each try for minutes   | 10 seconds a try (`wget -T 10`, `curl --max-time 10`)                                                                                                  |
+| the log line did not say which way the test went         | it names the scheme and, for an internal NLB, "called from a pod"                                                                                      |
