@@ -1605,3 +1605,10 @@ blocks the next build, which wants the same name.
 | ----------------------------------------------------- | ---------------------------------------------------------------- |
 | ElastiCache                                           | replication groups, serverless caches, snapshots with the prefix |
 | CloudFront functions, response headers policies, OACs | the ones whose name starts with the project's                    |
+
+## The README round after the Dishpatch live session (2026-12-30)
+
+The README's "When something goes wrong" got the three things the session ran into that are not bugs in this code: an
+outside server's outage during an apply (the script now offers a retry), a half-made Helm release, and Argo CD's
+3-minute look at git. "Day to day" says that `gh pr checks` and `gh pr merge` need the number when `--repo` is given.
+"The twelve factors" shows where each factor has its place on this platform; no code changed for it.
