@@ -17,7 +17,10 @@
 #   5. terraform destroy platform       -> the LB controller itself goes only now
 #   6. leftover check                   -> load balancers / Karpenter instances / LB controller security groups
 #                                          would block the VPC delete (security groups: deleted here)
-#   7. terraform destroy infra
+#   7. terraform destroy infra          -> meanwhile, the VPC CNI's network interfaces that a terminated node left
+#                                          behind (unattached, "aws-K8S-...") are deleted: they block the subnets;
+#                                          then EKS's own cluster security group, if such an interface kept EKS from
+#                                          deleting it with the cluster: it blocks the VPC
 #   8. bootstrap: prevent_destroy switched off by a temporary override file, then destroy (bucket emptied)
 #   9. local: kubeconfig entry removed, backend_override.tf copied back (local mode again, backend.hcl stays)
 #  10. report: what still costs money (instances, volumes, NAT gateways, Elastic IPs, load balancers)
@@ -234,10 +237,47 @@ sgs=$(lbc_security_groups)
 info "no security groups of the LB controller"
 
 # ---------- 7. infra ----------
+# cni_leftovers: the network interfaces the VPC CNI (aws-node) made for a node and could not give back, because the
+# node was gone first: unattached ("available"), described "aws-K8S-<instance>", in THIS project's VPC only. They keep
+# a subnet from being deleted, and Terraform waits 20 minutes on it (Dishpatch, 2026-12-31: one such interface after
+# the system node group's destroy). Nothing else matches: not another project's VPC, not an attached interface.
+cni_leftovers() {
+  local vpc
+  for vpc in $(aws ec2 describe-vpcs --region "$region" --filters "Name=tag:Project,Values=$project" \
+    --query 'Vpcs[].VpcId' --output text 2> /dev/null); do
+    aws ec2 describe-network-interfaces --region "$region" --filters "Name=vpc-id,Values=$vpc" \
+      "Name=status,Values=available" "Name=description,Values=aws-K8S-*" \
+      --query 'NetworkInterfaces[].NetworkInterfaceId' --output text 2> /dev/null
+  done
+}
 if [ "$bucket_exists" = true ]; then
   log "7. terraform destroy: infra (~15 minutes)"
   tf infra init -input=false -reconfigure -backend-config=backend.hcl > /dev/null
-  tf infra destroy -input=false -auto-approve
+  # While Terraform destroys the nodes and then the subnets, a watcher deletes the CNI's left-behind interfaces, and
+  # EKS's cluster security group (eks-cluster-sg-<cluster>-<n>) that EKS could not delete with the cluster while such
+  # an interface still used it (Dishpatch, 2026-12-31: it kept the VPC). The group goes only once nothing uses it, and
+  # only after the cluster is gone (its describe fails), so a running cluster's group is never touched.
+  (
+    while sleep 30; do
+      for eni in $(cni_leftovers); do
+        aws ec2 delete-network-interface --region "$region" --network-interface-id "$eni" > /dev/null 2>&1 \
+          && info "a network interface the VPC CNI left behind was deleted: $eni"
+      done
+      if ! aws eks describe-cluster --region "$region" --name "$cluster" > /dev/null 2>&1; then
+        for sg in $(aws ec2 describe-security-groups --region "$region" \
+          --filters "Name=group-name,Values=eks-cluster-sg-$cluster-*" \
+          --query 'SecurityGroups[].GroupId' --output text 2> /dev/null); do
+          aws ec2 delete-security-group --region "$region" --group-id "$sg" > /dev/null 2>&1 \
+            && info "EKS's cluster security group, left with the cluster, was deleted: $sg"
+        done
+      fi
+    done
+  ) &
+  watcher=$!
+  status=0
+  tf infra destroy -input=false -auto-approve || status=$?
+  kill "$watcher" 2> /dev/null || true
+  [ "$status" -eq 0 ] || fail "terraform destroy infra failed: run this script again (it skips what is gone)"
 else
   log "7. infra: state bucket not found, skipped"
 fi

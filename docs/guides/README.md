@@ -15,7 +15,7 @@ Three documents, three questions:
 
 ```mermaid
 flowchart LR
-    A["infrastructure/<br/>00 → 11"] --> B["ci-cd/<br/>01 → 04"]
+    A["infrastructure/<br/>00 → 11"] --> B["ci-cd/<br/>01 → 05"]
     A --> C["scripts/<br/>01 → 03"]
     B --> D["questions/<br/>check yourself"]
     C --> D
@@ -46,6 +46,7 @@ read the other guides. The CI/CD and the scripts guides assume you know what the
 |                   | [02-the-workflows.md](ci-cd/02-the-workflows.md)                                | the workflows of this repo and how they work together                                |
 |                   | [03-worked-example.md](ci-cd/03-worked-example.md)                              | from zero: an ECR module and its GitHub Actions workflow                             |
 |                   | [04-push-vs-gitops.md](ci-cd/04-push-vs-gitops.md)                              | deploying an app: GitHub Actions (push) or Argo CD (pull), with examples             |
+|                   | [05-the-deploy-bot.md](ci-cd/05-the-deploy-bot.md)                              | a GitHub App writes the new image tag into git for GitOps; the projects' cases       |
 | `scripts/`        | [01-bash-and-common.md](scripts/01-bash-and-common.md)                          | the bash used in the scripts, every helper of `lib/common.sh`                        |
 |                   | [02-the-scripts.md](scripts/02-the-scripts.md)                                  | each script: what it does, in which order, and why                                   |
 |                   | [03-live-test.md](scripts/03-live-test.md)                                      | the live test: the platform's acceptance checklist, with the third project's results |

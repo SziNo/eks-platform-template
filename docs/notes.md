@@ -1612,3 +1612,30 @@ The README's "When something goes wrong" got the three things the session ran in
 outside server's outage during an apply (the script now offers a retry), a half-made Helm release, and Argo CD's
 3-minute look at git. "Day to day" says that `gh pr checks` and `gh pr merge` need the number when `--repo` is given.
 "The twelve factors" shows where each factor has its place on this platform; no code changed for it.
+
+## Where to find what, `ui.sh urls`, the deploy bot guide (2026-12-31)
+
+Three questions came up in every live session: what runs in this build, how do I open it, where is the website. The
+README got "Where to find what" (each UI, how it is opened, and why nothing is published but the Gateway), and
+`ui.sh urls` prints the same for the build at hand, without a password: Grafana, Prometheus, Alertmanager, Argo CD,
+the Gateway's address and whether it is reachable from here, and a project's `terraform/app` outputs ending in
+`_url`.
+
+The deploy bot, a GitHub App that writes a new image tag into git for a GitOps project, was explained only in the
+projects that use it (Timeledger, Dishpatch). It is a platform pattern, so it has a guide here now
+(`docs/guides/ci-cd/05-the-deploy-bot.md`), with the projects' cases as examples; a project's README links to it.
+"When something goes wrong" got two rows from Dishpatch's last day: a pull request that must be brought up to date
+before it merges, and Dependabot that leaves a pinned package alone.
+
+## A subnet that would not go: the VPC CNI's left-behind interface (2026-12-31)
+
+Dishpatch's third teardown waited on one private subnet for 14 minutes and more. What held it: one network interface
+described `aws-K8S-i-...`, made by the VPC CNI (`aws-node`) for a node, `available` (attached to nothing), its node
+terminated. The node went before `aws-node` could give the interface back, and with the cluster gone nothing would.
+Deleted by hand, the destroy went on. The teardown now runs a watcher during the infra destroy that deletes exactly
+such interfaces (unattached, `aws-K8S-*`, in this project's VPC: nobody else's), and the leftover check lists them.
+
+Then the VPC waited too: EKS's own cluster security group (`eks-cluster-sg-dishpatch-eks-...`) was still there. EKS
+deletes it with the cluster, but that interface still used it at that moment. Deleted by hand, the VPC went in
+seconds. The same watcher now deletes that group as well, only after the cluster is gone (its describe fails), and
+the leftover check lists it.

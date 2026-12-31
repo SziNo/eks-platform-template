@@ -78,6 +78,14 @@ show aws ec2 describe-nat-gateways --region "$region" --filter "Name=tag:Project
   "Name=state,Values=pending,available,deleting" --query 'NatGateways[].[NatGatewayId,State]' --output text
 show aws ec2 describe-addresses --region "$region" --filters "Name=tag:Project,Values=$project" \
   --query 'Addresses[].[PublicIp,AllocationId]' --output text
+# The VPC CNI's interfaces a terminated node left behind (unattached, "aws-K8S-..."): they keep the subnets alive
+for vpc in $(aws ec2 describe-vpcs --region "$region" --filters "Name=tag:Project,Values=$project" --query 'Vpcs[].VpcId' --output text 2> /dev/null); do
+  show aws ec2 describe-network-interfaces --region "$region" --filters "Name=vpc-id,Values=$vpc" "Name=status,Values=available" \
+    "Name=description,Values=aws-K8S-*" --query 'NetworkInterfaces[].[NetworkInterfaceId,Description]' --output text
+done
+# EKS's own cluster security group: EKS deletes it with the cluster, unless an interface still used it then
+show aws ec2 describe-security-groups --region "$region" --filters "Name=group-name,Values=eks-cluster-sg-$cluster-*" \
+  --query 'SecurityGroups[].[GroupId,GroupName,VpcId]' --output text
 
 section "RDS: instances and manual snapshots (an app root's database)"
 show aws rds describe-db-instances --region "$region" \

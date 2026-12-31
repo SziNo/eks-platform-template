@@ -232,18 +232,18 @@ exit "$failed"                                            # 0 only if every test
 
 One question at the start (type the project name), then it runs alone for about 20-25 minutes.
 
-| Step | What                                                                                                           | Why here                                                                            |
-| ---- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| 1    | `github-ci-secrets.sh --disable`                                                                               | no CI run against a disappearing environment                                        |
-| 2    | Argo CD's ApplicationSets and Applications (stuck ones: finalizers removed after 3 min), then the namespaces   | Argo CD would recreate them; PVCs and load balancers go while their controllers run |
-| 3    | Karpenter NodePools, then wait for the instances                                                               | they are not in the state                                                           |
-| 4    | the Gateways, then wait for the NLB and its security groups                                                    | the LB Controller deletes the SGs a little after the NLB                            |
-| 5    | `terraform destroy` platform                                                                                   | the controllers go only now                                                         |
-| 6    | leftover check: load balancers, instances (stop), volumes (wait, then warn), LB Controller SGs (delete, retry) | they would block the VPC delete                                                     |
-| 7    | `terraform destroy` infra                                                                                      | –                                                                                   |
-| 8    | the state bucket through a temporary override file                                                             | `prevent_destroy` cannot take a variable                                            |
-| 9    | kubeconfig entries removed, `backend_override.tf` back                                                         | local mode again                                                                    |
-| 10   | report: what still costs money (the guardian's own resources left out); the cost guardian reminder             | exact checks by type first, the lagging tagging API last                            |
+| Step | What                                                                                                                                                                       | Why here                                                                             |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 1    | `github-ci-secrets.sh --disable`                                                                                                                                           | no CI run against a disappearing environment                                         |
+| 2    | Argo CD's ApplicationSets and Applications (stuck ones: finalizers removed after 3 min), then the namespaces                                                               | Argo CD would recreate them; PVCs and load balancers go while their controllers run  |
+| 3    | Karpenter NodePools, then wait for the instances                                                                                                                           | they are not in the state                                                            |
+| 4    | the Gateways, then wait for the NLB and its security groups                                                                                                                | the LB Controller deletes the SGs a little after the NLB                             |
+| 5    | `terraform destroy` platform                                                                                                                                               | the controllers go only now                                                          |
+| 6    | leftover check: load balancers, instances (stop), volumes (wait, then warn), LB Controller SGs (delete, retry)                                                             | they would block the VPC delete                                                      |
+| 7    | `terraform destroy` infra, with a watcher that deletes the VPC CNI's left-behind interfaces (`aws-K8S-*`, unattached) and then EKS's cluster security group left with them | one left behind by a node kept a subnet alive for 20 minutes (Dishpatch, 2026-12-31) |
+| 8    | the state bucket through a temporary override file                                                                                                                         | `prevent_destroy` cannot take a variable                                             |
+| 9    | kubeconfig entries removed, `backend_override.tf` back                                                                                                                     | local mode again                                                                     |
+| 10   | report: what still costs money (the guardian's own resources left out); the cost guardian reminder                                                                         | exact checks by type first, the lagging tagging API last                             |
 
 ```bash
 KEEP_NAMESPACES="default kube-system kube-public kube-node-lease gateway envoy-gateway-system monitoring argocd"
@@ -291,10 +291,16 @@ fi
   A project's own namespaces (`gitops.extra_denied_namespaces`, e.g. `external-secrets`) are added to it in the
   project, when its teardown destroys them with its own Terraform.
 
-## `ui.sh`: Grafana or Argo CD from your machine
+## `ui.sh`: Grafana or Argo CD from your machine, and what this build has
 
 `./scripts/ui.sh grafana` or `./scripts/ui.sh argocd`: the user and the password from their real source (Grafana's is
 a Terraform output, Argo CD's a Secret it made), then `kubectl port-forward` until Ctrl+C. Nothing is published.
+
+`./scripts/ui.sh urls` forwards nothing and prints no password: it lists what this build has and the command that
+opens each (Grafana, Prometheus, Alertmanager, Argo CD), the Gateway's address and whether it can be reached from your
+machine, and a project's own addresses: every output of `terraform/app` whose name ends in `_url` (Dishpatch: its
+website, `frontend_url`). It came from the live tests, where the same three questions came up every time: what is
+running, how do I open it, and where is the website.
 
 ## `leftovers.sh`: what is really left
 
