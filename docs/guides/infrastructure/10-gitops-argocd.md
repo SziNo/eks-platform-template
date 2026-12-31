@@ -429,3 +429,5 @@ kubectl -n argocd port-forward svc/argo-cd-argocd-server 8080:80                
 - `docs/notes.md`: "Phase 9: GitOps".
 - `k8s/apps/README.md`: the rules for an app folder.
 - `docs/eks-jogosultsagok.md`: 20 (delegated permissions, AppProject, ApplicationSet vs app of apps, finalizers), 10.2 and 11.3 (the CI without cluster access).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [the order of a deploy: sync waves](../the-projects-as-examples.md#the-order-of-a-deploy-migrations-and-sync-waves-guide-10).

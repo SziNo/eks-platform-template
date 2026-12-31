@@ -387,3 +387,5 @@ cluster and watch it go Pending, then Firing (Grafana: Alerting → Alert rules,
 
 - `docs/notes.md`: "Phase 8: observability".
 - `docs/eks-jogosultsagok.md`: 19 (observability permissions: who reads what, SELinux, port-forward and proxy subresources).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [observability and alerts](../the-projects-as-examples.md#observability-and-alerts-guide-09).

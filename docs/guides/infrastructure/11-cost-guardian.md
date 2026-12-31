@@ -494,3 +494,5 @@ PROJECT=my-project OWNER=my-name CLUSTER=my-project-eks MAX_HOURS=4 GRACE_MINUTE
 
 - `docs/notes.md`: "Phase 7: cost guardian".
 - `docs/eks-jogosultsagok.md`: 16 (a shared account), 18 (service roles, the confused deputy, Bedrock, the simulator).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [cost](../the-projects-as-examples.md#cost).

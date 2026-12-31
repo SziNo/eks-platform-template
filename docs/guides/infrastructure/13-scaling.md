@@ -263,3 +263,5 @@ Argo CD needs no such step, but the `replicas` must still go from git, or it rev
 - EKS best practices: "Cluster Autoscaling" (Karpenter and Cluster Autoscaler side by side).
 - This repository: guide 07 (Karpenter), guide 08 (metrics-server), guide 10 (why `replicas` stays out of git with
   Argo CD).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [scaling and spot machines](../the-projects-as-examples.md#scaling-and-spot-machines-guides-07-13).

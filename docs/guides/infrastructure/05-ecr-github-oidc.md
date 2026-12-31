@@ -257,3 +257,5 @@ aws ecr get-lifecycle-policy --repository-name <project>/<app> --query lifecycle
 
 - `docs/notes.md`: "Phase 4: ECR and GitHub OIDC", "Phase 6" (how the workflows use the roles), "Live test 1" (problem 1).
 - `docs/eks-jogosultsagok.md`: 4.2 (trust vs permission), 4.3 (attached vs inline), 4.5 (conditions), 10 (OIDC federation), 17.1.
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [images and registries](../the-projects-as-examples.md#images-and-registries-guide-05).

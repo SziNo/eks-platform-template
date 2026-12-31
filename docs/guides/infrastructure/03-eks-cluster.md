@@ -402,3 +402,5 @@ kubectl run imds --rm -it --image=public.ecr.aws/docker/library/busybox --restar
 
 - `docs/notes.md`: "Phase 2: EKS cluster", "Structure and shared modules" (`node-role`).
 - `docs/eks-jogosultsagok.md`: 4.2 (trust vs permission), 6.1 (cluster role), 7 (access entries, 401 vs 403), 8.2–8.5 (node role, IMDS, node access entry).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [nodes and spot machines](../the-projects-as-examples.md#scaling-and-spot-machines-guides-07-13).

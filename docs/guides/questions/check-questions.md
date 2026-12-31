@@ -22,6 +22,8 @@ Each topic links its guide; the answers point to the code.
 13. [CI/CD](#13-cicd)
 14. [The scripts](#14-the-scripts)
 15. [Scaling](#15-scaling)
+16. [Lessons from the third project](#16-lessons-from-the-third-project)
+17. [The basics](#17-the-basics): start here if you are new, after [00-foundations.md](../00-foundations.md)
 
 ---
 
@@ -1424,5 +1426,137 @@ with `cost_scope = "region"` the numbers are the whole region's: Cost Explorer b
 of the week before, before this project's test. Every project of the account (and other users of a shared one) is
 in those numbers. The prompt now lists what the platform does, asks for advice only from the table, and says that the
 numbers are the region's; the mail says it too.
+
+</details>
+
+---
+
+## 17. The basics
+
+Guide: `00-foundations.md`. For someone new: the ideas every other topic takes for granted.
+
+**17.1** A friend asks what EKS is. Answer in two sentences, without the word "Kubernetes" in the first one.
+
+<details><summary>Answer</summary>
+
+EKS is an Amazon service that runs the "brain" which decides where your programs run, restarts them when they
+crash, and keeps as many copies as you asked for. That brain is Kubernetes' control plane; with EKS, Amazon runs and
+patches it, and you bring the machines (nodes) and the programs (pods).
+
+</details>
+
+**17.2** What is the difference between an image, a container and a pod?
+
+<details><summary>Answer</summary>
+
+An **image** is the read-only bundle (code, runtime, libraries), stored in a registry, with a tag such as the git
+sha. A **container** is one running copy of an image. A **pod** is what Kubernetes runs: one or a few containers that
+live and die together and share an address. Dishpatch's `api` image runs as a container inside each `api` pod.
+
+</details>
+
+**17.3** The projects' API runs in private subnets and has no public address. How does a browser reach it, then?
+
+<details><summary>Answer</summary>
+
+Through CloudFront. CloudFront is on the internet; for `/api/*` it uses a **VPC origin**: its own network
+interfaces inside the project's private subnets, from where it calls the **internal** load balancer, which hands the
+call to Envoy Gateway and on to the pods. The load balancer's address works only inside the VPC, so nothing on the
+internet can go around CloudFront.
+
+</details>
+
+**17.4** Why does a private subnet need a NAT gateway, if nobody may call in?
+
+<details><summary>Answer</summary>
+
+Because the machines there still have to call **out**: pull container images, reach AWS APIs, download packages.
+A NAT gateway lets connections go out and their answers come back, and nothing else in. It is also the most expensive
+network part, which is why the template can run with one (not one per zone) for learning (`single_nat_gateway`).
+
+</details>
+
+**17.5** What is the difference between an IAM user and an IAM role, and which does a pod use here?
+
+<details><summary>Answer</summary>
+
+A **user** belongs to a person and has long-lived credentials. A **role** belongs to nobody: someone allowed by its
+trust policy assumes it and gets keys that expire in minutes or hours. Pods use roles, through **Pod Identity**
+(their ServiceAccount is linked to a role); the CI uses roles through **GitHub OIDC**. No program here holds a stored
+key. Example: Feedback's worker calls Bedrock with a role that allows one model and nothing else.
+
+</details>
+
+**17.6** A Deployment says `replicas: 2`. You delete one of its pods by hand. What happens, and why?
+
+<details><summary>Answer</summary>
+
+A new pod starts within seconds. Kubernetes is **declarative**: the Deployment describes the wanted state (two
+copies), and a controller keeps comparing it with what runs and fixing the difference. Deleting a pod changes what
+runs, not what is wanted. To have one pod, change `replicas`, in git when Argo CD manages it, or Argo CD puts it
+back.
+
+</details>
+
+**17.7** What does Terraform's state hold, and what happens if you lose it?
+
+<details><summary>Answer</summary>
+
+The list of everything Terraform created, with the real ids (`vpc-0abc...`) and their last known settings.
+Without it Terraform believes nothing exists: a `plan` wants to create everything again (and fails on names already
+taken), and a `destroy` deletes nothing, while the forgotten resources keep costing money. That is why the state is
+in a versioned S3 bucket (guide 01), never on one laptop only and never in git.
+
+</details>
+
+**17.8** Helm or Kustomize: which one does this platform use for what?
+
+<details><summary>Answer</summary>
+
+Both. **Helm** installs the platform's tools from their charts (Prometheus, Argo CD, Karpenter...), driven by
+Terraform, because those come as charts with hundreds of settings. **Kustomize** handles the projects' own YAML in
+`k8s/apps/`: plain files plus a `kustomization.yaml`, where the deploy bot changes only the `newTag:` lines.
+
+</details>
+
+**17.9** Push deploy or GitOps: who has rights on the cluster in each case? Name a project for each.
+
+<details><summary>Answer</summary>
+
+**Push:** the pipeline changes the cluster, so it needs rights on it. Helpdesk: GitHub Actions starts CodeBuild
+inside the VPC, and CodeBuild may change one namespace. **GitOps:** only Argo CD, inside the cluster, changes it; the
+pipeline builds an image and gets a pull request merged into git, nothing more. Feedback, Timeledger and Dishpatch.
+
+</details>
+
+**17.10** Name the three kinds of telemetry and one question each answers best.
+
+<details><summary>Answer</summary>
+
+**Metrics:** how much and how often, over time ("is the error rate higher than yesterday?"). **Logs:** what
+happened in one event, in words ("which order failed, with which error?"). **Traces:** where the time went in one
+request across services ("which service made this order slow?"). Dishpatch has all three: Prometheus, Loki, Tempo.
+
+</details>
+
+**17.11** Why is every live test torn down the same day, and what checks that nothing is left?
+
+<details><summary>Answer</summary>
+
+Most parts cost per hour whether anyone uses them or not: the EKS control plane, the nodes, the NAT gateway, a
+database, a cache. A forgotten platform costs more in a week than a day of testing. `teardown.sh` deletes in the
+reverse order of the build, and `leftovers.sh` then looks for every kind of paid resource with the project's tags and
+names; the optional cost guardian mails you if something stays.
+
+</details>
+
+**17.12** What does `git merge upstream/main` do in a project, and why are the projects' own files never in conflict?
+
+<details><summary>Answer</summary>
+
+It brings the template's later fixes into the project (the project's repository was copied from the template,
+which is its `upstream`). A project puts its own work in **new** files (`apps/`, `terraform/app/`,
+`k8s/apps/<project>/`, `docs/project-*.md`) and leaves the template's files as they are, so the merge has nothing of
+the project's to change. Only a shared file both sides edited (often the README) can conflict.
 
 </details>

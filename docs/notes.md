@@ -1639,3 +1639,22 @@ Then the VPC waited too: EKS's own cluster security group (`eks-cluster-sg-dishp
 deletes it with the cluster, but that interface still used it at that moment. Deleted by hand, the VPC went in
 seconds. The same watcher now deletes that group as well, only after the cluster is gone (its describe fails), and
 the leftover check lists it.
+
+## The learning material for someone new (2026-12-31)
+
+With the projects done, the repository is mostly for learning from. Read as someone who has never seen AWS,
+Kubernetes or Terraform, the guides started too late: Stage 0 of the learning path was already about permissions, and
+"pod", "subnet" or "state" were never explained, only used. And the four projects, the best examples of every topic,
+were linked only from the README's table.
+
+| Added                                     | Why                                                                                                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `docs/guides/00-foundations.md`           | every basic idea in plain words, each with an example from the platform and the projects                                           |
+| `docs/guides/glossary.md`                 | one line per word, with the guide that explains it                                                                                 |
+| `docs/guides/the-projects-as-examples.md` | the four projects topic by topic (way in, identity, deploy, waves, data, scaling...), and their live-test failures as case studies |
+| check questions, topic 17 "The basics"    | to test the foundations before the guides                                                                                          |
+| learning path: "Before you start"         | the order for someone new: foundations, topic 17, the glossary open, the projects page                                             |
+| "In the projects" in each guide's "More"  | from a topic straight to where a real application used it                                                                          |
+
+The projects page only describes what is in the projects' own repositories and notes; nothing of an incident's known
+cause (the AIOps recordings' truth) is in it.

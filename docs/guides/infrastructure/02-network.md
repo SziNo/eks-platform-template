@@ -221,3 +221,5 @@ aws ec2 describe-subnets --filters Name=tag:karpenter.sh/discovery,Values=<clust
 
 - `docs/notes.md`: "Phase 1: Network".
 - `docs/eks-jogosultsagok.md`: 2 (the four gates), 8.1 (pod IPs), 11.1 (LB Controller subnets), 13.4 (Karpenter discovery).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [the way in](../the-projects-as-examples.md#the-way-in-guides-02-06-08).

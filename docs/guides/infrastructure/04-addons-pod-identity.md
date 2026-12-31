@@ -304,3 +304,5 @@ kubectl top nodes                                                               
 - `docs/notes.md`: "Phase 3: Addons and Pod Identity", "Structure and shared modules" (`pod-identity-role`),
   "The order of the next phases, and metrics-server".
 - `docs/eks-jogosultsagok.md`: 6.2 (credential chain), 9.2–9.7 (IRSA vs Pod Identity, addons and IAM, common errors), 12.2 (a role per identity), 13.3 (the shared building blocks).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [who may do what in AWS](../the-projects-as-examples.md#who-may-do-what-in-aws-guides-04-05).

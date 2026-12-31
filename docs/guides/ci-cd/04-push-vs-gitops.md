@@ -252,3 +252,5 @@ helm -n backend rollback backend <revision>
 - `01-how-to-think.md` ("From infrastructure to an application"), `03-worked-example.md` (the tag-bump PR job).
 - `infrastructure/10-gitops-argocd.md`: Argo CD in this template.
 - `docs/eks-jogosultsagok.md`: 7 (access entries for a deploy role), 10.2 and 11.3 (what to give a CI), 20 (delegated permissions).
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [deploying](../the-projects-as-examples.md#deploying-ci-cd-04-05-guide-10).

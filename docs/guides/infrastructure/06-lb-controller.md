@@ -175,3 +175,5 @@ aws elbv2 describe-load-balancers --query 'LoadBalancers[?starts_with(LoadBalanc
 
 - `docs/notes.md`: "Phase 5" (AWS Load Balancer Controller), "Live test 1" (problem 3).
 - `docs/eks-jogosultsagok.md`: 4.3 (customer managed policies), 4.5 (tag conditions), 9.7 (pods before the association), 11.1 (the controller pattern), 17.3.
+- **In the projects** (what the four applications did with it, what their live tests found):
+  [the way in](../the-projects-as-examples.md#the-way-in-guides-02-06-08).
