@@ -1658,3 +1658,15 @@ were linked only from the README's table.
 
 The projects page only describes what is in the projects' own repositories and notes; nothing of an incident's known
 cause (the AIOps recordings' truth) is in it.
+
+## The three earlier projects took the later fixes (2027-01-02)
+
+Helpdesk, Feedback and Timeledger had stayed on the template as it was when they were made (`c78e75a`, `b28010c`,
+`a2b0468`). They were brought up to `844c1a9`, checked offline and by their CI, **not** tested live.
+
+| Found                                                                                                                                             | What came of it                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| the docs said "`git merge upstream/main`" for every project, but these three were made with "Use this template" and share no history: git refuses | the projects page explains both ways and the patch for these three; 17.12 asks it                                                                            |
+| their rulesets allow only squash merges, which would throw away a linked history anyway                                                           | no link was made: the template's commit is written down in each project's notes                                                                              |
+| `teardown.sh` merged without a conflict in Helpdesk and would have destroyed the app root twice (its step 1b, the template's 2b)                  | made by hand there. 1b is right when the app's namespace is Terraform's, 2b when it is Argo CD's                                                             |
+| the same scripts conflict in every project: `apply-all.sh`, `teardown.sh`, `cost-estimate.sh`                                                     | accepted for now: each project's own checks, order and prices are there. Hooks the scripts would call (a project's own file) would end it: an idea for later |

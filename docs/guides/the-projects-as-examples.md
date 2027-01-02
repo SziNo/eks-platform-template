@@ -30,16 +30,57 @@ Dishpatch is built on the AIOps template, which is itself built on this one; the
 
 ## How a project repository is laid out
 
-| Folder / file               | What is in it                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------------- |
-| `apps/`                     | the application's code, its Dockerfiles, its tests; runs locally with `docker compose up`           |
-| `terraform/app/`            | **one more Terraform root**: the project's own AWS parts (database, CloudFront, queues, secrets...) |
-| `k8s/apps/<project>/`       | the Kubernetes objects of the app (Deployments, Services, routes, alert rules, dashboards)          |
-| `k8s/jobs/`                 | one-off Jobs started by scripts (a load test, an import, the first admin)                           |
-| `scripts/<project>-*.sh`    | the project's own steps: prepare the users, deploy the frontend, run a load test                    |
-| `docs/project-notes.md`     | every decision with its reasons and alternatives, and what the live test found                      |
-| `docs/project-questions.md` | check questions about the project                                                                   |
-| everything else             | the template's files, left as they are, so a later fix arrives with `git merge upstream/main`       |
+| Folder / file               | What is in it                                                                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/`                     | the application's code, its Dockerfiles, its tests; runs locally with `docker compose up`                                          |
+| `terraform/app/`            | **one more Terraform root**: the project's own AWS parts (database, CloudFront, queues, secrets...)                                |
+| `k8s/apps/<project>/`       | the Kubernetes objects of the app (Deployments, Services, routes, alert rules, dashboards)                                         |
+| `k8s/jobs/`                 | one-off Jobs started by scripts (a load test, an import, the first admin)                                                          |
+| `scripts/<project>-*.sh`    | the project's own steps: prepare the users, deploy the frontend, run a load test                                                   |
+| `docs/project-notes.md`     | every decision with its reasons and alternatives, and what the live test found                                                     |
+| `docs/project-questions.md` | check questions about the project                                                                                                  |
+| everything else             | the template's files, changed as little as possible, so a later fix can be taken over ([how](#taking-the-templates-later-changes)) |
+
+## Taking the template's later changes
+
+The template keeps improving after a project was made from it. How its changes reach the project depends on **how the
+project's repository was made**:
+
+|                                      | "Use this template" (GitHub's button, `gh repo create --template`) | A clone with the whole history                                          |
+| ------------------------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| The first commit                     | all the template's files in one new commit                         | the template's own history goes on                                      |
+| A commit in common with the template | **none**                                                           | yes                                                                     |
+| Taking the changes                   | a patch (below); `git merge` refuses: "unrelated histories"        | `git merge upstream/main` in a pull request                             |
+| The pull request                     | an ordinary squash merge                                           | a merge commit, never a squash, or git forgets what it already took     |
+| Who                                  | Helpdesk, Feedback, Timeledger                                     | the AIOps template (from this one), Dishpatch (from the AIOps template) |
+
+Both need the template as a second remote, once:
+
+```bash
+git remote add upstream https://github.com/SziNo/eks-platform-template.git
+git remote set-url --push upstream DISABLED     # never push to the template by mistake
+```
+
+**The patch.** Git cannot know where the project left the template, so the project writes it down in its notes: the
+template's commit it has now. The change since then is a plain difference:
+
+```bash
+git fetch upstream && git switch -c template-update
+git diff <the template's commit in your notes> upstream/main -- . ':!docs' ':!README.md' | git apply -3
+git rev-parse --short upstream/main             # the new commit: write it into the notes
+```
+
+`-3` turns a place both sides changed into an ordinary conflict with markers, instead of refusing the whole patch.
+`docs/` and `README.md` are left out because a project has its own. The first time, when nothing is written down yet:
+the project's first commit is identical to one of the template's (`git diff <first commit> <template commit>` is
+empty); that one is the start.
+
+**Read the scripts afterwards, even without a conflict.** In Helpdesk both sides had taught `teardown.sh` to destroy
+the app's AWS parts, in two different places. Git saw no conflict and kept both (its notes, "Brought up to the
+template").
+
+**An updated project is not a tested one.** Each of the three names two versions in its README: the commit that was
+tested live, and `main`, updated but not tested live yet.
 
 ## Topic by topic
 
@@ -158,15 +199,17 @@ security group, so the template's `teardown.sh` now deletes both by itself (scri
 The most useful reading in the projects is what went wrong. Read each one like a puzzle: the symptom first, then stop
 and guess the cause before you read on.
 
-| Project    | Symptom                                                     | Cause, in short                                                             | Where                 |
-| ---------- | ----------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------- |
-| Helpdesk   | the first deploy hung for 5 minutes, then failed            | the migration Job's ServiceAccount did not exist yet in the empty namespace | notes, Phase H, Fix 1 |
-| Helpdesk   | the app went down a few minutes after a good deploy         | both pods on one spot node; AWS took it back                                | notes, Phase H, Fix 2 |
-| Feedback   | the app never appeared in the cluster                       | Argo CD's first sync gave up before the database secret had a value         | notes, H2             |
-| Feedback   | the dashboard showed no routes                              | every request labelled `unmatched`                                          | notes, H5             |
-| Timeledger | the first sync passed only at its ninth retry               | External Secrets' backoff while a secret got its value late                 | notes, Phase H        |
-| Dishpatch  | the teardown waited 15 minutes on a subnet, then on the VPC | a leftover CNI network interface; EKS's own security group                  | the template's notes  |
+| Project    | Symptom                                                                              | Cause, in short                                                             | Where                             |
+| ---------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- | --------------------------------- |
+| Helpdesk   | the first deploy hung for 5 minutes, then failed                                     | the migration Job's ServiceAccount did not exist yet in the empty namespace | notes, Phase H, Fix 1             |
+| Helpdesk   | the app went down a few minutes after a good deploy                                  | both pods on one spot node; AWS took it back                                | notes, Phase H, Fix 2             |
+| Feedback   | the app never appeared in the cluster                                                | Argo CD's first sync gave up before the database secret had a value         | notes, H2                         |
+| Feedback   | the dashboard showed no routes                                                       | every request labelled `unmatched`                                          | notes, H5                         |
+| Timeledger | the first sync passed only at its ninth retry                                        | External Secrets' backoff while a secret got its value late                 | notes, Phase H                    |
+| Helpdesk   | a template update merged with no conflict in `teardown.sh`, and the script was wrong | both sides had added the same step in two different places                  | notes, Brought up to the template |
+| Timeledger | a browser test green on 31 December, red on 2 January, the same app                  | it expected time logged "this month"; the demo data ended on 30 December    | notes, Brought up to the template |
+| Dishpatch  | the teardown waited 15 minutes on a subnet, then on the VPC                          | a leftover CNI network interface; EKS's own security group                  | the template's notes              |
 
 After a project, its fixes went back into the template (the template's `docs/notes.md` lists them per project), so the
-next project started further. That loop, a project finds it, the template fixes it, every project gets it, is the
-point of building on a template.
+next project started further. On 2027-01-02 the three earlier projects took the later fixes too. That loop, a project
+finds it, the template fixes it, every project gets it, is the point of building on a template.

@@ -1550,13 +1550,23 @@ names; the optional cost guardian mails you if something stays.
 
 </details>
 
-**17.12** What does `git merge upstream/main` do in a project, and why are the projects' own files never in conflict?
+**17.12** How does a project take the template's later fixes, and why does `git merge upstream/main` work in Dishpatch but not in
+Helpdesk?
 
 <details><summary>Answer</summary>
 
-It brings the template's later fixes into the project (the project's repository was copied from the template,
-which is its `upstream`). A project puts its own work in **new** files (`apps/`, `terraform/app/`,
-`k8s/apps/<project>/`, `docs/project-*.md`) and leaves the template's files as they are, so the merge has nothing of
-the project's to change. Only a shared file both sides edited (often the README) can conflict.
+A merge needs a commit both histories share. Dishpatch is a **clone** of its template with the whole history, so git
+knows where the two parted, and brings only what came after. Helpdesk was made with **"Use this template"**: GitHub
+copied the files into a new first commit, without the history. Nothing is shared, and git refuses ("unrelated
+histories"). There the new changes come as a patch: the difference between the template's commit written down in the
+project's notes and the template's `main`, applied with `git apply -3`
+([how](../the-projects-as-examples.md#taking-the-templates-later-changes)).
+
+Either way conflicts are few, because a project puts its own work in **new** files (`apps/`, `terraform/app/`,
+`k8s/apps/<project>/`, `docs/project-*.md`). Only files both sides edited can conflict: the README, and the scripts
+that learned about the app root.
+
+**The trap:** "no conflict, so it is right". Git compares lines, not meaning: two blocks that do the same thing in two
+places merge without a word.
 
 </details>

@@ -16,12 +16,15 @@ Built step by step as a learning and portfolio project, with a focus on **unders
 | [timeledger-cloud-native](https://github.com/SziNo/timeledger-cloud-native)               | a multi-tenant timesheet: sign-in by Cognito with the tenant in the access token, tenants kept apart by PostgreSQL row-level security, GitOps with no ECR at all; the furthest live test so far (Karpenter past two nodes and back, an alert caused on purpose, a rollback by `git revert`) | Angular, Spring Boot (Java), PostgreSQL | done, tested live (2026-12-27) |
 
 Each project keeps its own story in `docs/project-notes.md` (every step, decision and fix) and its check questions in
-`docs/project-questions.md`; the platform's learning material stays here.
+`docs/project-questions.md`; the platform's learning material stays here. The dates are the live tests; on 2027-01-02
+all three were brought up to the template as it is now, and that version is not tested live yet (each README names both
+versions).
 
 ## Templates built on this template
 
-Not a project with an application: another template that keeps this platform and adds a layer of its own. Projects are
-made from it the same way, and it takes this template's changes through an `upstream` remote.
+Not a project with an application: another template that keeps this platform and adds a layer of its own. It is a clone
+of this repository with its whole history, so it takes this template's changes with `git merge upstream/main`. How a
+project takes them: [Taking the template's later changes](docs/guides/the-projects-as-examples.md#taking-the-templates-later-changes).
 
 | Template                                                                    | What it adds on the platform                                                                                                                                                                                                                                | Status                         |
 | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -570,7 +573,7 @@ platform gives each factor a place; whether an app meets it is up to the app.
 
 | Factor                 | What the platform gives                                                                                                        | What the app does                                                                   |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| 1. Codebase            | one repository per project, created from this template, later template changes merged in (`upstream`)                          | one app or a few related ones per repository, deployed from `main`                  |
+| 1. Codebase            | one repository per project, created from this template, later template changes taken over (`upstream`)                         | one app or a few related ones per repository, deployed from `main`                  |
 | 2. Dependencies        | pinned versions everywhere: provider lock files, chart versions in `terraform.tfvars`, actions by commit SHA, images by tag    | its own lock file (package-lock, poetry.lock, pom.xml), a pinned base image         |
 | 3. Config              | `terraform.tfvars` out of git, ConfigMaps, Secrets Manager read with Pod Identity (or External Secrets)                        | reads settings from the environment or a mounted file, never from the image         |
 | 4. Backing services    | a separate root (`terraform/app/`) for databases, queues, caches; their addresses reach the app as config                      | treats each as a URL and credentials it can be given, no address in the code        |

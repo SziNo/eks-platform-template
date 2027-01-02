@@ -173,20 +173,21 @@ CloudFront live there; the platform's roots stay as the template made them.
 
 ## 8. Git and GitHub
 
-| Word                      | Plain meaning                                                                                          | Here                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| **repository (repo)**     | a project's files with their whole history                                                             | this template, and one repo per project                          |
-| **commit**                | one saved change, with a message and an id (sha)                                                       | the sha becomes the image tag                                    |
-| **branch**                | a line of work beside `main`                                                                           | `final-docs`, `merge-eks-final`                                  |
-| **pull request (PR)**     | "please merge my branch": the place for review and automatic checks                                    | every change, even a one-line fix                                |
-| **squash / merge commit** | merge a PR as one new commit / keep its commits and join the histories                                 | own work squashed; a template update merged, so git remembers it |
-| **upstream**              | the repository yours was copied from, to pull its later fixes                                          | EKS template → AIOps template → Dishpatch                        |
-| **checks, ruleset**       | the tests that must pass, and the rules of `main` (no direct push, checks required, branch up to date) | `.github/workflows/`, `scripts/github-setup.sh`                  |
-| **Dependabot**            | a GitHub bot that opens PRs to update libraries and warns about known vulnerabilities                  | `.github/dependabot.yml`                                         |
+| Word                      | Plain meaning                                                                                          | Here                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| **repository (repo)**     | a project's files with their whole history                                                             | this template, and one repo per project                                                                   |
+| **commit**                | one saved change, with a message and an id (sha)                                                       | the sha becomes the image tag                                                                             |
+| **branch**                | a line of work beside `main`                                                                           | `final-docs`, `merge-eks-final`                                                                           |
+| **pull request (PR)**     | "please merge my branch": the place for review and automatic checks                                    | every change, even a one-line fix                                                                         |
+| **squash / merge commit** | merge a PR as one new commit / keep its commits and join the histories                                 | own work squashed; the AIOps template and Dishpatch merge their template's updates, so git remembers them |
+| **upstream**              | the repository yours was copied from, to pull its later fixes                                          | EKS template → AIOps template → Dishpatch                                                                 |
+| **checks, ruleset**       | the tests that must pass, and the rules of `main` (no direct push, checks required, branch up to date) | `.github/workflows/`, `scripts/github-setup.sh`                                                           |
+| **Dependabot**            | a GitHub bot that opens PRs to update libraries and warns about known vulnerabilities                  | `.github/dependabot.yml`                                                                                  |
 
 **Example:** a fix found in Dishpatch (the teardown waiting on a leftover network interface) was made in the EKS
-template first, then merged into the AIOps template, then into Dishpatch: every project gets it, and the projects' own
-files are never touched by the merge.
+template first, then merged into the AIOps template, then into Dishpatch. Helpdesk, Feedback and Timeledger were made
+with "Use this template", which copies the files without the history, so they take the same fix as a patch:
+[how](the-projects-as-examples.md#taking-the-templates-later-changes).
 
 ## 9. CI/CD and GitOps
 
